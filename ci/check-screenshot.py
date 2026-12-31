@@ -34,8 +34,8 @@ def read_png(path):
     if header is None:
         raise ValueError("Missing PNG header")
     w, h, bits, color, compression, filters, interlace = header
-    if not (100 <= w <= 4096 and 100 <= h <= 4096 and w > h):
-        raise ValueError(f"Not a landscape screenshot: {w}x{h}")
+    if not (100 <= w <= 4096 and 100 <= h <= 4096):
+        raise ValueError(f"Unexpected screenshot size: {w}x{h}")
     if bits != 8 or color not in (2, 6) or compression or filters or interlace:
         raise ValueError(f"Unsupported PNG screenshot mode: {header}")
     channels = 3 if color == 2 else 4
@@ -78,8 +78,10 @@ def colors(w, h, channels, rows, x0, y0, x1, y1):
             yield row[i], row[i+1], row[i+2]
 
 
-def main(path):
+def main(path, orientation="landscape"):
     w, h, channels, rows = read_png(path)
+    if (w > h) != (orientation == "landscape"):
+        raise ValueError(f"Expected {orientation} screenshot, got {w}x{h}")
     # Examine the unobstructed pitch region, excluding the upper scoreboard
     # and lower help/radar panels. Green markup alone cannot fill this region.
     field = list(colors(w, h, channels, rows, .10, .30, .90, .82))
@@ -99,7 +101,7 @@ def main(path):
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1])
+        main(*sys.argv[1:3])
     except (ValueError, OSError, IndexError, struct.error, zlib.error) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         sys.exit(1)

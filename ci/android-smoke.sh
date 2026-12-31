@@ -133,6 +133,9 @@ adb_cmd shell settings put global transition_animation_scale 0
 adb_cmd shell settings put global animator_duration_scale 0
 # Suppress Android's first-use fullscreen confirmation on this disposable test AVD.
 adb_cmd shell settings put secure immersive_mode_confirmations confirmed
+# Hold the device upright first; the test rotates it later on.
+adb_cmd shell settings put system accelerometer_rotation 0
+adb_cmd shell settings put system user_rotation 0
 adb_cmd shell svc wifi disable
 adb_cmd shell svc data disable
 echo "Installing verified APK"
@@ -147,9 +150,6 @@ sleep 12
 pid="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
 [[ -n "$pid" ]] || { echo "App exited after launch" >&2; exit 1; }
 
-# Read the real rendered dimensions; Android wm size often returns portrait
-# even when the active display is rotated for a landscape game. Wait briefly
-# for the activity rotation instead of failing during its splash screen.
 echo "Waiting for the rendered game menu marker"
 for unused in $(seq 1 12); do
   adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
@@ -159,29 +159,26 @@ done
 grep 'FF_MENU_READY' build/android-game-log.txt || { echo "Game did not report the rendered menu ready" >&2; exit 1; }
 # Give the compositor time to deliver the newly drawn frame.
 sleep 3
-echo "Waiting for the landscape game menu"
-width=0
-height=0
-for unused in 1 2 3 4 5; do
-  if ! ADB_TIMEOUT=15 adb_cmd exec-out screencap -p > build/android-menu.png; then
-    sleep 3
-    continue
-  fi
-  if ! dimensions="$(python3 -c 'import struct; b=open("build/android-menu.png","rb").read(24); assert b[:8]==bytes([137,80,78,71,13,10,26,10]) and b[12:16]==b"IHDR"; w,h=struct.unpack(">II",b[16:24]); assert 100<=w<=10000 and 100<=h<=10000; print(w,h)' 2>/dev/null)"; then
-    sleep 3
-    continue
-  fi
+# take_screen FILE: capture the display and set width and height from the PNG.
+take_screen() {
+  width=0
+  height=0
+  ADB_TIMEOUT=15 adb_cmd exec-out screencap -p > "$1" || return 1
+  dimensions="$(python3 -c 'import struct,sys; b=open(sys.argv[1],"rb").read(24); assert b[:8]==bytes([137,80,78,71,13,10,26,10]) and b[12:16]==b"IHDR"; w,h=struct.unpack(">II",b[16:24]); assert 100<=w<=10000 and 100<=h<=10000; print(w,h)' "$1" 2>/dev/null)" || return 1
   read -r width height <<< "$dimensions"
-  if (( width > height )); then break; fi
+}
+echo "Waiting for the portrait game menu"
+for unused in 1 2 3 4 5; do
+  if take_screen build/android-menu.png && (( height > width )); then break; fi
   sleep 3
 done
-(( width > height )) || { echo "Expected landscape activity, got ${width}x${height}" >&2; exit 1; }
+(( height > width )) || { echo "Expected portrait activity, got ${width}x${height}" >&2; exit 1; }
 
 echo "Starting a match via touch (${width}x${height})"
 # The emulated GPU may be slow to finish the initial 3D scene; retry only
 # while the explicit start marker has not appeared.
 for unused in 1 2 3; do
-  adb_cmd shell input tap "$((width/2))" "$((height*68/100))"
+  adb_cmd shell input tap "$((width/2))" "$((height/2+width*130/720))"
   sleep 4
   adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
   if grep -q 'FF_MATCH_STARTED' build/android-game-log.txt; then break; fi
@@ -191,11 +188,11 @@ grep 'FF_MATCH_STARTED' build/android-game-log.txt || { echo "Play button did no
 echo "Executing first in-game strike via touchscreen"
 # Mark a forward pass/shot at kickoff; try a short follow-up tap if the first
 # gesture went through a transient UI boundary.
-adb_cmd shell input swipe "$((width/2))" "$((height*72/100))" "$((width*55/100))" "$((height*36/100))" 450
+adb_cmd shell input swipe "$((width/2))" "$((height*65/100))" "$((width*55/100))" "$((height*42/100))" 450
 sleep 3
 adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
 if ! grep -q 'FF_STRIKE' build/android-game-log.txt; then
-  adb_cmd shell input tap "$((width*53/100))" "$((height*35/100))"
+  adb_cmd shell input tap "$((width*53/100))" "$((height*42/100))"
   sleep 4
 fi
 pid_after="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
@@ -205,12 +202,21 @@ grep 'FF_STRIKE' build/android-game-log.txt || { echo "No in-game strike confirm
 # Do not treat a running process as proof of visible 3D rendering. Wait after
 # the first strike and capture actual Android compositor pixels.
 sleep 5
-ADB_TIMEOUT=15 adb_cmd exec-out screencap -p > build/android-match.png
+take_screen build/android-match-portrait.png
+echo "Rotating the device to landscape during the match"
+adb_cmd shell settings put system user_rotation 1
+for unused in 1 2 3 4 5; do
+  sleep 4
+  if take_screen build/android-match.png && (( width > height )); then break; fi
+done
+pid_after="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
+[[ "$pid_after" == "$pid" ]] || { echo "Game crashed or restarted after rotation" >&2; exit 1; }
 adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
 if grep -Ei 'SCRIPT ERROR:|Parse Error:|FATAL EXCEPTION|Fatal signal|SceneShaderGLES3|Program linking failed|Fragment shader active uniforms|shader.*(compile|compilation|link).*(failed|error)|failed to (compile|link).*shader' build/android-game-log.txt; then
   echo "Fatal or rendering shader errors detected in app log" >&2
   exit 1
 fi
-python3 ci/check-screenshot.py build/android-match.png | tee build/android-render-check.txt
+python3 ci/check-screenshot.py build/android-match-portrait.png portrait | tee build/android-render-check.txt
+python3 ci/check-screenshot.py build/android-match.png landscape | tee -a build/android-render-check.txt
 adb_cmd shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "$pkg"
-echo "PASS: APK installed, launched offline, started a match, performed a strike and displayed the rendered football pitch and HUD."
+echo "PASS: APK installed, launched offline, started a match, performed a strike and displayed the rendered football pitch and HUD in portrait and landscape."

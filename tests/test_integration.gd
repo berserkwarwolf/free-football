@@ -130,6 +130,40 @@ func _run() -> void:
 	var weather:=_button(game,"Clima: Día")
 	if weather: weather.pressed.emit()
 	check(weather!=null and game.world.atmosphere.preset==1,"ambience can be chosen")
+	# Kick height comes from the finger speed just before release.
+	var line:=PackedVector2Array()
+	var slow:=PackedFloat64Array()
+	var quick:=PackedFloat64Array()
+	for i in 11:
+		line.append(Vector2(300,600-i*30))
+		slow.append(i*0.06)
+		quick.append(i*0.012)
+	check(game.flick_amount(line,slow,0.61)==0.0,"slow stroke stays on the ground")
+	check(game.flick_amount(line,quick,0.125)>0.2,"quick stroke raises the ball")
+	check(game.flick_amount(line,quick,0.6)==0.0,"pausing before release keeps it on the ground")
+	check(game.flick_amount(PackedVector2Array([Vector2.ZERO,Vector2(20,0)]),PackedFloat64Array([0.0,0.005]),0.006)==0.0,"tap is a ground pass")
+	# Upright phone: everything inside the screen, no overlaps, playable by touch.
+	root.size=Vector2i(720,1560)
+	await process_frame
+	await process_frame
+	check(game.portrait and game.ui.size.y>game.ui.size.x and game.world.portrait,"portrait layout")
+	play=_button(game,"Jugar partido")
+	check(play.get_global_rect().has_point(Vector2(game.ui.size.x*0.5,game.ui.size.y*0.5+130)),"portrait emulator Play target hits button")
+	play.pressed.emit()
+	for i in 4: await process_frame
+	var screen:=Rect2(Vector2.ZERO,game.ui.size)
+	for item in [game.board,game.pause_button,game.footer]:
+		check(screen.encloses(item.get_global_rect()),"portrait HUD inside screen")
+	check(not game.board.get_global_rect().intersects(game.pause_button.get_global_rect()),"scoreboard and pause do not overlap")
+	dest=game.world.camera.unproject_position(Vector3(3,0,-18))
+	check(screen.has_point(dest) and screen.has_point(game.world.camera.unproject_position(Vector3(0,0,-50))),"pass target and goal visible in portrait")
+	game._begin_stroke(game.world.camera.unproject_position(Vector3(0,0.3,0)))
+	game._end_stroke(dest)
+	check(game.match_data.owner==-1,"portrait stroke releases ball")
+	root.size=Vector2i(1280,720)
+	await process_frame
+	await process_frame
+	check(not game.portrait and game.menu_mode=="" and game.match_data.phase=="playing","rotating keeps the match running")
 	game.queue_free()
 	await process_frame
 	print("Integration: %d/%d passed" % [count-failed,count])

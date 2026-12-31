@@ -276,6 +276,21 @@ func strike(target: Vector2, curve: float = 0.0, loft: float = 0.0, power: float
 		return
 	_do_strike(target, curve, loft, power)
 
+## Launch angle that makes a raised kick useful: a pass drops around its target
+## and a shot reaches the goal line under the bar. amount 0..1 sets how high.
+func raised_loft(target: Vector2, power: float, amount: float) -> float:
+	var distance := minf(target.distance_to(ball_pos), 100.0)
+	amount = clampf(amount, 0.0, 1.0)
+	var base := sqrt(2.0 * 4.4 * (distance + 1.5)) * lerpf(0.88, 1.22, power)
+	var goal_line := direction(user_team) * PITCH_HALF_LENGTH
+	if absf(target.x) < GOAL_HALF_WIDTH + 2.0 and (target.y - goal_line) * signf(goal_line) > -0.5 and power >= 0.60:
+		var speed := minf(32.0, maxf(maxf(base, lerpf(19.0, 30.0, power)) * 0.87, 8.0 + distance * 0.42))
+		var line_time := maxf(0.15, absf(goal_line - ball_pos.y) / maxf(0.2, absf((target - ball_pos).normalized().y)) / speed)
+		var height := lerpf(0.5, 2.1, amount)
+		return clampf((height - 0.12 + 4.905 * line_time * line_time) / line_time / 8.2, 0.12, 1.0)
+	var pass_speed := minf(32.0, maxf(base * 0.87, 8.0 + distance * 0.42))
+	return clampf(0.85 * distance / (pass_speed * 1.67) * lerpf(0.6, 1.0, amount), 0.12, 1.0)
+
 func _do_strike(target: Vector2, curve: float, loft: float, power: float) -> void:
 	if owner < 0 or phase in ["halftime", "fulltime"]:
 		return

@@ -123,6 +123,7 @@ jobs:
             build/android-screen.png
             build/android-menu.png
             build/android-match.png
+            build/android-match-portrait.png
             build/android-render-check.txt
 
 

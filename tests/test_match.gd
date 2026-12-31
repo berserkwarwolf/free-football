@@ -174,6 +174,36 @@ func _run() -> void:
 		game._mark_offside(7, "playing")
 		expect(game._offside_candidates.is_empty(), "supporting forwards stay onside, half %d" % half_number)
 
+	# Raised kicks chosen by gesture: passes drop near the target, shots stay under the bar.
+	for reach in [12.0, 25.0, 40.0]:
+		game = fresh()
+		game.restart("free_kick", 0, Vector2(0, 30))
+		for player in game.players:
+			player.pos = Vector2(32, 45)
+		var goal_target := Vector2(6, 30.0 - reach)
+		game.strike(goal_target, 0.0, game.raised_loft(goal_target, 0.6, 1.0), 0.6)
+		var peak := 0.0
+		for i in range(240):
+			game._step_ball(1.0 / 60.0)
+			peak = maxf(peak, game.ball_height)
+			if game.ball_height <= 0.0:
+				break
+		print("Raised pass %.0f m: peak %.1f m, lands %.1f m from target" % [reach, peak, game.ball_pos.distance_to(goal_target)])
+		expect(peak > 1.0 and game.ball_pos.distance_to(goal_target) < reach * 0.35, "raised pass of %.0f m clears rivals and drops near its target" % reach)
+	for from in [Vector2(3, -41), Vector2(-10, -34), Vector2(0, -27)]:
+		for amount in [0.1, 1.0]:
+			game = fresh()
+			game.restart("free_kick", 0, from)
+			for player in game.players:
+				player.pos = Vector2(32, 45)
+			var corner := Vector2(2.0, -56.0)
+			game.strike(corner, 0.0, game.raised_loft(corner, 0.85, amount), 0.85)
+			for i in range(240):
+				if game.phase != "playing":
+					break
+				game._step_ball(1.0 / 60.0)
+			expect(game.score == [1, 0], "raised shot from %s at %.1f stays under the bar" % [from, amount])
+
 	# Automated user acts as a CPU during a complete match: smoke test movement,
 	# rule paths, possession transitions, restarts, goals and clock.
 	game = fresh()

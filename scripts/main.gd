@@ -34,10 +34,16 @@ var menu_box: PanelContainer
 var menu_content: VBoxContainer
 var buttons: Control
 var pause_button: Button
-var loft_button: Button
+var footer: PanelContainer
 var menu_mode := "home"
 var played := false
-var lofted := false
+var portrait := false
+## Finger speed just before release (interface units/s) that separates a ground
+## kick from a raised one, and the speed that gives the highest kick.
+const FLICK_MIN := 1300.0
+const FLICK_MAX := 3600.0
+const FLICK_WINDOW := 0.12
+const FLICK_LENGTH := 70.0
 var sound_on := true
 var scheme := 0
 var team_names: Array[String] = ["Azules","Naranjas"]
@@ -45,6 +51,7 @@ var team_inputs: Array[LineEdit] = []
 var drawing := false
 var active_touch := -1
 var stroke := PackedVector2Array()
+var stroke_times := PackedFloat64Array()
 var notice_time := 0.0
 var prev_phase := ""
 var previous_score := ""
@@ -73,6 +80,8 @@ func _ready() -> void:
 	match_data.event_message.connect(_on_event)
 	match_data.goal_scored.connect(_on_goal)
 	_create_ui()
+	_layout()
+	get_window().size_changed.connect(_layout)
 	_show_menu("home")
 	world.sync(match_data,0.016)
 	if DisplayServer.get_name()!="headless":
@@ -114,6 +123,8 @@ func _process(delta: float) -> void:
 		overlay.show_cursor = _can_aim() and not world.camera.is_position_behind(ball3) and not drawing
 		if overlay.show_cursor:
 			overlay.cursor = world.camera.unproject_position(ball3)
+	overlay.attack_dir = match_data.direction(match_data.user_team)
+	overlay.raised = drawing and _flick() > 0.0
 	overlay.queue_redraw()
 
 func _can_aim() -> bool:
@@ -183,7 +194,7 @@ func _update_hud(delta: float) -> void:
 	if _can_aim():
 		possession_label.text = "TU JUGADA  •  TIEMPO LENTO"
 		possession_label.modulate = MINT
-		help_label.text = "Tocá un compañero o arrastrá hacia el destino. Curvá el trazo para dar efecto."
+		help_label.text = "Tocá un compañero o arrastrá hacia el destino. Trazo lento: raso. Trazo rápido: elevado."
 	else:
 		possession_label.text = "EN JUEGO"
 		possession_label.modulate = MUTED
@@ -192,7 +203,6 @@ func _update_hud(delta: float) -> void:
 		notice_time -= delta
 		if notice_time <= 0.0:
 			notice.text = ""
-	loft_button.disabled = not _can_aim()
 	if not _can_aim() and drawing:
 		_cancel_stroke()
 	if phase != prev_phase and goal_time <= 0.0:
@@ -264,7 +274,7 @@ func _create_ui() -> void:
 	ui.add_child(buttons)
 	buttons.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	buttons.mouse_filter=Control.MOUSE_FILTER_IGNORE
-	var footer := PanelContainer.new()
+	footer = PanelContainer.new()
 	footer.add_theme_stylebox_override("panel",_style(Color(0.02,0.10,0.12,0.86),Color("#355855"),12,1,12))
 	footer.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	buttons.add_child(footer)
@@ -277,10 +287,6 @@ func _create_ui() -> void:
 	help_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	foot.add_child(possession_label)
 	foot.add_child(help_label)
-	loft_button=_button("Raso",_toggle_loft,Vector2(150,54))
-	buttons.add_child(loft_button)
-	_pin(loft_button,1.0,1.0,Vector4(-178,-86,-16,-24))
-	loft_button.tooltip_text="Alternar entre remate raso y elevado"
 
 	panel=ColorRect.new()
 	panel.color=Color(0.02,0.08,0.10,0.75)
@@ -297,6 +303,47 @@ func _create_ui() -> void:
 	menu_content=VBoxContainer.new()
 	menu_content.add_theme_constant_override("separation",12)
 	menu_box.add_child(menu_content)
+
+## Fit the interface to the current orientation. The reference canvas is
+## swapped so that text and buttons keep the same physical size.
+func _layout() -> void:
+	var window := get_window()
+	var upright := window.size.y > window.size.x
+	var reference := Vector2i(720,1280) if upright else Vector2i(1280,720)
+	if window.content_scale_size != reference:
+		window.content_scale_size = reference
+	if upright != portrait:
+		_cancel_stroke()
+	portrait = upright
+	world.set_portrait(portrait)
+	var inset := _safe_insets(window,reference)
+	overlay.portrait = portrait
+	overlay.bottom_inset = inset.w
+	var top := inset.y
+	if portrait:
+		_pin(board,0.0,0.0,Vector4(16,12+top,0,110+top))
+		board.anchor_right=1.0
+		board.offset_right=-138
+		_pin(pause_button,1.0,0.0,Vector4(-122,16+top,-16,72+top))
+		_pin(footer,0.0,1.0,Vector4(16,-112-inset.w,0,-16-inset.w))
+		footer.anchor_right=1.0
+		footer.offset_right=-124
+	else:
+		_pin(board,0.5,0.0,Vector4(-250,12+top,250,110+top))
+		_pin(pause_button,1.0,0.0,Vector4(-126-inset.z,16+top,-16-inset.z,66+top))
+		_pin(footer,0.0,1.0,Vector4(16+inset.x,-112-inset.w,460+inset.x,-14-inset.w))
+	_pin(notice,0.5,0.0,Vector4(-330,126+top,330,170+top))
+
+## Notches and rounded corners as left, top, right, bottom interface units.
+func _safe_insets(window: Window, reference: Vector2i) -> Vector4:
+	if not OS.has_feature("mobile"):
+		return Vector4.ZERO
+	var safe := DisplayServer.get_display_safe_area()
+	if safe.size.x <= 0 or safe.size.y <= 0:
+		return Vector4.ZERO
+	var unit := maxf(0.01,minf(float(window.size.x)/reference.x,float(window.size.y)/reference.y))
+	var insets := Vector4(safe.position.x,safe.position.y,window.size.x-safe.end.x,window.size.y-safe.end.y)/unit
+	return insets.clamp(Vector4.ZERO,Vector4(120,120,120,120))
 
 func _style(bg: Color, border: Color, radius: int, width: int, margin: int=8) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
@@ -377,7 +424,7 @@ func _show_menu(mode: String) -> void:
 		menu_content.add_child(_button("Cómo jugar",func(): _store_names(); _show_menu("guide")))
 	elif mode=="guide":
 		_menu_heading("Cómo jugar","Controlá la pelota, no los corredores.")
-		for instruction in ["1. Cuando tu equipo tenga la pelota, el tiempo se ralentiza.","2. Tocá un destino o dibujá un trazo en la dirección del pase o tiro.","3. Un trazo curvo añade efecto. Elegí Raso o Elevado para cambiar la altura.","4. Tus jugadores se mueven y defienden solos. Los saques se controlan igual."]:
+		for instruction in ["1. Cuando tu equipo tenga la pelota, el tiempo se ralentiza.","2. Tocá un destino o dibujá un trazo en la dirección del pase o tiro.","3. Trazo lento: la pelota va al ras. Trazo rápido, como un latigazo: se eleva. Un trazo curvo añade efecto.","4. Tus jugadores se mueven y defienden solos. Los saques se controlan igual."]:
 			var item:=_label(instruction,18,PALE)
 			item.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 			item.custom_minimum_size.x=450
@@ -431,8 +478,6 @@ func _start_game() -> void:
 	print("FF_MATCH_STARTED")
 	notice.text=""
 	prev_phase=""
-	lofted=false
-	loft_button.text="Raso"
 	_resume_game()
 
 func _resume_game() -> void:
@@ -452,10 +497,6 @@ func _exit_game() -> void:
 	_finish_goal()
 	match_data.reset()
 	_show_menu("home")
-
-func _toggle_loft() -> void:
-	lofted=not lofted
-	loft_button.text="Elevado" if lofted else "Raso"
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_ESCAPE:
@@ -494,24 +535,49 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _hud_hit(pos: Vector2) -> bool:
-	return pause_button.get_global_rect().has_point(pos) or loft_button.get_global_rect().has_point(pos) or board.get_global_rect().has_point(pos)
+	return pause_button.get_global_rect().has_point(pos) or board.get_global_rect().has_point(pos)
 
 func _begin_stroke(pos: Vector2) -> void:
 	if not match_data.can_aim(): return
 	drawing=true
 	stroke=PackedVector2Array([pos])
+	stroke_times=PackedFloat64Array([_now()])
 	overlay.points=stroke
 
 func _extend_stroke(pos: Vector2) -> void:
 	if not drawing: return
 	if stroke.size()<160 and stroke[stroke.size()-1].distance_to(pos)>3.0:
 		stroke.append(pos)
+		stroke_times.append(_now())
 		overlay.points=stroke
+
+func _now() -> float:
+	return Time.get_ticks_usec()/1000000.0
+
+## 0 for a ground kick, up to 1 for the fastest flick. Only the final instant
+## counts: pausing before release always gives a ground kick.
+func _flick() -> float:
+	return flick_amount(stroke,stroke_times,_now())
+
+static func flick_amount(points: PackedVector2Array, times: PackedFloat64Array, now: float) -> float:
+	if points.size() < 2 or points[0].distance_to(points[points.size()-1]) < FLICK_LENGTH:
+		return 0.0
+	var travelled := 0.0
+	var since := now
+	for i in range(points.size()-1,0,-1):
+		if now-times[i] > FLICK_WINDOW:
+			break
+		travelled += points[i].distance_to(points[i-1])
+		since = times[i-1]
+	# Sparse samples may start before the window; average over their real span.
+	var speed := travelled/maxf(0.05,now-since)
+	return clampf((speed-FLICK_MIN)/(FLICK_MAX-FLICK_MIN),0.0,1.0)
 
 func _cancel_stroke() -> void:
 	drawing=false
 	active_touch=-1
 	stroke=PackedVector2Array()
+	stroke_times=PackedFloat64Array()
 	if overlay: overlay.points=stroke
 
 func _end_stroke(pos: Vector2) -> void:
@@ -532,9 +598,9 @@ func _end_stroke(pos: Vector2) -> void:
 	var power:=clampf(0.20+distance/42.0,0.22,1.0)
 	if absf(target.x)<3.8 and target.y*match_data.direction(0)>51.0:
 		power=maxf(power,0.82)
-	var loft:=0.72 if lofted else 0.05
+	var flick:=_flick()
 	# Aiming assist for short passes; do not redirect deliberate long shots.
-	if not lofted and distance<35:
+	if distance<35:
 		for p in match_data.players:
 			if p.team==0 and p.pos.distance_to(target)<2.5 and p.pos.distance_to(match_data.ball_pos)>2.0:
 				target=p.pos
@@ -542,6 +608,7 @@ func _end_stroke(pos: Vector2) -> void:
 	_cancel_stroke()
 	if distance<0.65:
 		return
+	var loft:=match_data.raised_loft(target,power,flick) if flick>0.0 else 0.05
 	match_data.strike(target,curve,loft,power)
 	print("FF_STRIKE")
 	if sound_on: sfx.play_effect("kick")

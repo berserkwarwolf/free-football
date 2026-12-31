@@ -45,6 +45,9 @@ var _camera_target := Vector3.ZERO
 const HALF_WIDTH := 34.0
 const HALF_LENGTH := 52.5
 const FOV := 58.0
+## Upright phones need a taller, higher view to keep the wings in frame.
+const PORTRAIT_FOV := 72.0
+var portrait := false
 const SKINS := ["#d5a27f", "#a76a49", "#70432e", "#e1b18d", "#ad7859", "#563424"]
 const HAIRS := ["#27231f", "#101716", "#5d3c25", "#574631", "#30231e", "#8a6a3c"]
 const GRASS_SHADER := """
@@ -809,6 +812,16 @@ func start_goal(info: Dictionary) -> void:
 		if _players[i]["team"] == _goal_team:
 			_act(_players[i],"celebrate",2.4)
 
+func set_portrait(value: bool) -> void:
+	if value == portrait:
+		return
+	portrait = value
+	_camera_initialized = false
+	camera.fov = _play_fov()
+
+func _play_fov() -> float:
+	return PORTRAIT_FOV if portrait else FOV
+
 func goal_playing() -> bool:
 	return _goal_time >= 0.0
 
@@ -819,7 +832,7 @@ func end_goal() -> void:
 	_excitement = 0.6
 	_last_owner = -1
 	_camera_initialized = false
-	camera.fov = FOV
+	camera.fov = _play_fov()
 	effects.clear_trail()
 	for net in _nets:
 		net.reset()
@@ -859,7 +872,7 @@ func _play_goal(delta: float) -> void:
 	var from := Vector3(side*15.0,3.4,_goal_side*(HALF_LENGTH-17.0))
 	var to := Vector3(0,1.5,_goal_side*(HALF_LENGTH+1.0))
 	camera.position = from+Vector3(-side*_goal_time*0.7,0,0)
-	camera.fov = lerpf(31.0,25.0,smoothstep(0.0,2.6,_goal_time))
+	camera.fov = lerpf(31.0,25.0,smoothstep(0.0,2.6,_goal_time))*(1.9 if portrait else 1.0)
 	camera.look_at(to)
 	atmosphere.follow(camera)
 
@@ -874,6 +887,9 @@ func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 	var dir := float(match_data.direction(match_data.user_team))
 	var desired := Vector3(clampf(focus.x,-38.0,38.0),10.4,clampf(focus.y-dir*15.4,-64.0,64.0))
 	var target := Vector3(focus.x*0.89,0.7,clampf(focus.y+dir*15.8,-54.0,54.0))
+	if portrait:
+		desired = Vector3(clampf(focus.x*0.92,-34.0,34.0),20.0,clampf(focus.y-dir*19.0,-66.0,66.0))
+		target = Vector3(focus.x*0.80,0.7,clampf(focus.y+dir*9.0,-50.0,50.0))
 	# At a corner, a conventional goal-facing camera looks into the stands
 	# and cuts off the penalty area. Stay inside the stadium safety margin
 	# and look diagonally inwards, behind the corner kicker's facing.
@@ -883,6 +899,9 @@ func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 		var end := signf(focus.y)
 		desired = Vector3(side*43.0,13.0,end*59.0)
 		target = Vector3(side*24.0,0.5,end*48.5)
+		if portrait:
+			desired = Vector3(side*45.0,17.0,end*58.0)
+			target = Vector3(side*18.0,0.5,end*46.0)
 	# Snap to the corner composition immediately at this natural stoppage:
 	# no delay before a touch gesture can reach the box. Resume smooth
 	# tracking on the following live-ball frame.
