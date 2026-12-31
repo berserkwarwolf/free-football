@@ -8,8 +8,19 @@ sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 export PATH="$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH"
 pkg=com.berserkwarwolf.freefootball
 mkdir -p build
-avd_name="freefootball_api35_${GITHUB_RUN_ID:-$$}_${GITHUB_RUN_ATTEMPT:-1}"
+avd_name="ff35_${GITHUB_RUN_ID:-$$}_${GITHUB_RUN_ATTEMPT:-1}"
 serial=emulator-5556
+
+# avdmanager and emulator can use different fallback homes on CI runners.
+# Give modern and legacy Android tools one isolated, explicit AVD directory.
+android_root="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/freefootball-avd.XXXXXX")"
+export ANDROID_SDK_HOME="$android_root"
+export ANDROID_USER_HOME="$android_root/.android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+avd_dir="$ANDROID_AVD_HOME/$avd_name.avd"
+avd_descriptor="$ANDROID_AVD_HOME/$avd_name.ini"
 
 # Start the host-level server prior to launching the emulator. Network/device
 # selection is explicit for every command that actually contacts a device.
@@ -25,8 +36,32 @@ adb_cmd() {
   timeout -k 5 "${ADB_TIMEOUT:-30}" adb -s "$serial" "$@"
 }
 
-echo "Creating isolated Android 35 AVD: $avd_name"
-echo no | timeout -k 5 60 avdmanager create avd --name "$avd_name" --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+echo "Creating isolated Android 35 AVD: $avd_name ($avd_dir)"
+echo no | timeout -k 5 60 avdmanager create avd --name "$avd_name" --path "$avd_dir" --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+if [[ ! -s "$avd_dir/config.ini" ]]; then
+  echo "AVD manager did not create the requested config.ini" >&2
+  find "$android_root" -maxdepth 4 -name '*.ini' -print >&2
+  timeout -k 5 20 avdmanager list avd || true
+  exit 1
+fi
+# The descriptor is small and only points to the AVD data directory created
+# above. If an SDK version wrote it to a different home, register the verified
+# config.ini in the same AVD home used by the emulator.
+if [[ ! -s "$avd_descriptor" ]] || ! grep -Fxq "path=$avd_dir" "$avd_descriptor"; then
+  echo "Registering verified AVD config in explicit Android AVD home"
+  printf 'avd.ini.encoding=UTF-8
+path=%s
+path.rel=avd/%s.avd
+target=android-35
+' "$avd_dir" "$avd_name" > "$avd_descriptor"
+fi
+echo "Verified AVD config and descriptor:"
+ls -l "$avd_dir/config.ini" "$avd_descriptor"
+listed="$(timeout -k 5 20 emulator -list-avds)"
+printf '%s
+' "$listed"
+grep -Fxq "$avd_name" <<< "$listed" || { echo "Emulator cannot discover the verified AVD" >&2; exit 1; }
+
 echo "Launching emulator (KVM; SwiftShader)"
 emulator -avd "$avd_name" -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader -accel on -memory 3072 -cores 2 -netdelay none -netspeed full \

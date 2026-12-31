@@ -38,7 +38,18 @@ func _run() -> void:
 		print("Play rect=",rect," viewport=",viewport_size," center ratio=",rect.get_center()/viewport_size)
 		check(rect.has_point(Vector2(viewport_size.x*0.5,viewport_size.y*0.68)),"emulator Play target hits button")
 		game.team_inputs[0].text="Mi club"
-		play.pressed.emit()
+		var begin:=InputEventScreenTouch.new()
+		begin.index=0
+		begin.pressed=true
+		begin.position=rect.get_center()
+		Input.parse_input_event(begin)
+		await process_frame
+		var release:=InputEventScreenTouch.new()
+		release.index=0
+		release.position=rect.get_center()
+		release.pressed=false
+		Input.parse_input_event(release)
+	await process_frame
 	await process_frame
 	check(game.menu_mode=="" and game.team_names[0]=="Mi club","custom name and match start")
 	check(game.match_data.can_aim() and game.match_data.phase=="kickoff","user kickoff ready")
@@ -49,19 +60,22 @@ func _run() -> void:
 	check(dest.x>0 and dest.x<game.ui.size.x and dest.y>0 and dest.y<game.ui.size.y,"pass target on camera screen")
 	var start:=camera.unproject_position(Vector3(0,0.3,0))
 	var touch:=InputEventScreenTouch.new()
-	touch.index=1
+	touch.index=0
 	touch.pressed=true
 	touch.position=start
-	game._unhandled_input(touch)
+	Input.parse_input_event(touch)
+	await process_frame
 	var drag:=InputEventScreenDrag.new()
-	drag.index=1
+	drag.index=0
 	drag.position=start.lerp(dest,0.5)+Vector2(30,0)
-	game._unhandled_input(drag)
+	Input.parse_input_event(drag)
+	await process_frame
 	touch=InputEventScreenTouch.new()
-	touch.index=1
+	touch.index=0
 	touch.pressed=false
 	touch.position=dest
-	game._unhandled_input(touch)
+	Input.parse_input_event(touch)
+	await process_frame
 	check(game.match_data.owner == -1 and game.match_data.phase=="playing","touch trajectory releases live ball")
 	check(game.match_data.ball_velocity.length()>1.0,"gesture gives ball speed")
 	check(not game.drawing and game.overlay.points.is_empty(),"stroke cleared")
@@ -94,4 +108,4 @@ func _run() -> void:
 	game.queue_free()
 	await process_frame
 	print("Integration: %d/%d passed" % [count-failed,count])
-	quit(1 if failed>0 else 0)
+	call_deferred("quit",1 if failed>0 else 0)

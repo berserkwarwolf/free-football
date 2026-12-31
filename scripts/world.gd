@@ -13,6 +13,7 @@ var _owner_ring: MeshInstance3D
 var _velocities: Array[float] = []
 var _initialized := false
 var _camera_initialized := false
+var _camera_corner := false
 var _last_ball := Vector2.ZERO
 var _shirt: Array[StandardMaterial3D] = []
 var _shorts: Array[StandardMaterial3D] = []
@@ -671,7 +672,19 @@ func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 	var dir := float(match_data.direction(match_data.user_team))
 	var desired := Vector3(clampf(focus.x,-38.0,38.0),10.4,clampf(focus.y-dir*15.4,-64.0,64.0))
 	var target := Vector3(focus.x*0.89,0.7,clampf(focus.y+dir*15.8,-54.0,54.0))
-	if not _camera_initialized:
+	# At a corner, a conventional goal-facing camera looks into the stands
+	# and cuts off the penalty area. Stay inside the stadium safety margin
+	# and look diagonally inwards, behind the corner kicker's facing.
+	var at_corner: bool = match_data.phase == "corner"
+	if at_corner:
+		var side := signf(focus.x)
+		var end := signf(focus.y)
+		desired = Vector3(side*43.0,13.0,end*59.0)
+		target = Vector3(side*24.0,0.5,end*48.5)
+	# Snap to the corner composition immediately at this natural stoppage:
+	# no delay before a touch gesture can reach the box. Resume smooth
+	# tracking on the following live-ball frame.
+	if not _camera_initialized or (at_corner and not _camera_corner):
 		camera.position=desired
 		_camera_target=target
 		_camera_initialized=true
@@ -679,5 +692,6 @@ func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 		var blend := 1.0-exp(-delta*(7.0 if controlled else 4.3))
 		camera.position = camera.position.lerp(desired,blend)
 		_camera_target = _camera_target.lerp(target,blend)
+	_camera_corner=at_corner
 	camera.look_at(_camera_target)
 

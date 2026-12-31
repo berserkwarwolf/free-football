@@ -385,14 +385,14 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag and drawing and event.index==active_touch:
 		_extend_stroke(event.position)
 		get_viewport().set_input_as_handled()
-	elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and not OS.has_feature("mobile"):
+	elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.device != InputEvent.DEVICE_ID_EMULATION:
 		if event.pressed and not _hud_hit(event.position):
 			active_touch=-1
 			_begin_stroke(event.position)
 		elif drawing and active_touch==-1:
 			_end_stroke(event.position)
 		get_viewport().set_input_as_handled()
-	elif event is InputEventMouseMotion and drawing and active_touch==-1 and not OS.has_feature("mobile"):
+	elif event is InputEventMouseMotion and drawing and active_touch==-1 and event.device != InputEvent.DEVICE_ID_EMULATION:
 		_extend_stroke(event.position)
 		get_viewport().set_input_as_handled()
 

@@ -12,7 +12,7 @@ func _ready() -> void:
 	effects["whistle"] = _clip(0.29, true)
 
 func play_effect(effect: String) -> void:
-	if player and effects.has(effect):
+	if player and effects.has(effect) and DisplayServer.get_name() != "headless":
 		player.stream = effects[effect]
 		player.play()
 
