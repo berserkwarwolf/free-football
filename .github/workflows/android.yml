@@ -3,20 +3,6 @@ name: Android APK
 on:
   push:
     branches: [main]
-    paths:
-      - '**.gd'
-      - '**.gdshader'
-      - '**.tscn'
-      - '**.tres'
-      - '**.svg'
-      - '**.png'
-      - '**.uid'
-      - '**.wav'
-      - '**.ogg'
-      - 'project.godot'
-      - 'export_presets.cfg'
-      - 'ci/**'
-      - '.github/workflows/android.yml'
   workflow_dispatch:
 
 permissions:
