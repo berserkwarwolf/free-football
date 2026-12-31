@@ -1,3 +1,39 @@
-# Free Football
+# Free Football ⚽
 
-Juego original de fútbol 3D 11 contra 11 para Android, con controles táctiles por trazos y partidos completos offline.
+Juego original de fútbol 3D para Android. Partidos libres contra la IA, sin desafíos prefijados, publicidad, cuentas, compras ni conexión a Internet.
+
+## Jugar
+
+- Elegí el nombre de tus dos equipos y uno de los cuatro pares de camisetas.
+- Los 22 jugadores se mueven y defienden por sí mismos.
+- Cuando tu equipo tiene la pelota, aparece **TU JUGADA** y se ralentiza el tiempo. Tocá un destino o dibujá con el dedo la trayectoria de un pase o remate. Soltá para ejecutar. Un trazo curvo aplica efecto; alterná entre **Raso** y **Elevado**.
+- El partido sigue con dos tiempos de 45 minutos simulados, marcador, goles, laterales, córners, saques de arco, tiros libres, penales y fuera de juego simplificado.
+- La cámara sigue al jugador o la pelota desde una perspectiva elevada detrás de la jugada. Incluye minimapa y menú de pausa.
+
+## Instalación
+
+[Último APK publicado](https://github.com/berserkwarwolf/free-football/releases/latest) (cuando haya un build aprobado) · [Compilaciones y resultados](https://github.com/berserkwarwolf/free-football/actions)
+
+El APK se puede instalar manualmente en Android compatible con Godot/OpenGL ES 3.0. No se publica en Play Store. Ver [ANDROID.md](docs/ANDROID.md) para compilación, firma y actualizaciones.
+
+## Desarrollo
+
+Godot 4.8 estable, renderizador Compatibility, escenas y recursos propios generados en código. Abrir `project.godot` en Godot. En PC se puede jugar con el mouse; Escape abre la pausa.
+
+```sh
+GODOT=godot bash ci/run-tests.sh
+```
+
+| Componente | Archivo |
+|---|---|
+| Simulación, IA y reglas | `scripts/match.gd` |
+| Estadio, jugadores, animación y cámara | `scripts/world.gd` |
+| Controles táctiles y HUD | `scripts/main.gd`, `scripts/gesture_overlay.gd` |
+| Sonidos originales sintetizados | `scripts/match_sounds.gd` |
+| Exportación, pruebas y publicación | `.github/workflows/android.yml`, `ci/` |
+
+## Alcance de la versión 0.1
+
+Primera versión jugable, con geometría 3D estilizada, proporciones humanas, césped y estadio procedurales. No pretende ser una simulación fotorrealista, ni una reproducción de otro juego. IA, física, animaciones, árbitro y reglas son aproximaciones destinadas a un partido arcade accesible. No hay planteles reales, sustituciones, tarjetas, lesiones, multijugador ni compras. La validación del rendimiento y la comodidad de juego en un teléfono real queda pendiente de pruebas en dispositivos.
+
+El workflow genera un APK de desarrollo firmado; mientras no se configure una clave privada persistente en los Secrets del repositorio, cada compilación tendrá una firma distinta (Android puede exigir una instalación nueva). No guardar claves privadas en el repositorio público.

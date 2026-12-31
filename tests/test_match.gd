@@ -1,0 +1,160 @@
+extends SceneTree
+## Headless simulation tests; no display or assets required.
+const Match = preload("res://scripts/match.gd")
+var failures := 0
+var checks := 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func expect(condition: bool, label: String) -> void:
+	checks += 1
+	if not condition:
+		failures += 1
+		push_error("FAIL: " + label)
+	else:
+		print("PASS: " + label)
+
+func run_seconds(game, seconds: float) -> void:
+	for i in range(int(seconds * 60.0)):
+		game.tick(1.0 / 60.0)
+
+func fresh():
+	var game = Match.new()
+	game.reset(12345)
+	return game
+
+func spread_players(game) -> void:
+	for i in range(game.players.size()):
+		var player = game.players[i]
+		player.pos = Vector2(24.0 if i % 2 == 0 else -24.0, float(i % 9) * 3.0 + 14.0)
+
+func _run() -> void:
+	var game = fresh()
+	expect(game.players.size() == 22, "22 players")
+	var teams := [0, 0]
+	for p in game.players:
+		teams[p.team] += 1
+	expect(teams == [11, 11], "11 per team")
+	expect(game.phase == "kickoff" and game.can_aim() and game.ball_pos == Vector2.ZERO, "user kickoff ready")
+	expect(game.direction(0) == -1.0 and game.direction(1) == 1.0, "opposite first-half directions")
+	run_seconds(game, 1.0)
+	expect(game.clock == 0.0 and game.phase == "kickoff", "restart waits for user")
+
+	game.strike(Vector2(-10, -8), 0.0, 0.0, 0.65)
+	expect(game.owner == -1 and game.phase == "playing" and game.ball_velocity.length() > 2.0, "gesture releases ball")
+	run_seconds(game, 0.15)
+	expect(game.ball_pos.length() > 0.5 and game.clock > 0.0, "ball and clock advance")
+	game = fresh()
+	game.restart("free_kick", 0, Vector2.ZERO)
+	spread_players(game)
+	game.strike(Vector2(0, -35), 0.9, 0.8, 0.7)
+	run_seconds(game, 0.45)
+	expect(absf(game.ball_pos.x) > 0.3 and game.ball_height > 0.4, "curve and loft affect physical trajectory")
+
+	game = fresh()
+	spread_players(game)
+	game.restart("free_kick", 0, Vector2(2.7, -45.5))
+	game.strike(Vector2(2.7, -56.0), 0.0, 0.0, 1.0)
+	run_seconds(game, 0.65)
+	expect(game.score == [1, 0], "goal crosses line inside posts")
+	expect(game.phase == "kickoff" and game.restart_team == 1, "opposition kick-off after goal")
+	run_seconds(game, 1.25)
+	expect(game.phase == "playing", "CPU automatically takes its kick-off")
+
+	game = fresh()
+	spread_players(game)
+	game.restart("free_kick", 0, Vector2(30, 0))
+	game.strike(Vector2(40, 0), 0.0, 0.0, 1.0)
+	run_seconds(game, 0.65)
+	expect(game.phase == "throw_in" and game.restart_team == 1 and is_equal_approx(game.ball_pos.x, 34.0), "touchline triggers opposing throw-in")
+
+	game = fresh()
+	spread_players(game)
+	game.restart("free_kick", 0, Vector2(16, -45))
+	game.strike(Vector2(16, -55), 0.0, 0.0, 0.9)
+	run_seconds(game, 0.90)
+	expect(game.phase == "goal_kick" and game.restart_team == 1 and game.score == [0, 0], "missed shot triggers goal kick")
+
+	game = fresh()
+	spread_players(game)
+	game.restart("free_kick", 0, Vector2(15, 45))
+	game.strike(Vector2(15, 55), 0.0, 0.0, 0.9)
+	run_seconds(game, 0.90)
+	expect(game.phase == "corner" and game.restart_team == 1, "defender last touch triggers corner")
+	game.restart("penalty", 0, Vector2(3, -48))
+	expect(game.phase == "penalty" and game.can_aim() and game.ball_pos == Vector2(0, -41.5), "penalty mark and user control")
+
+	game = fresh()
+	spread_players(game)
+	game.restart("free_kick", 0, Vector2(0, -15))
+	var passer: int = game.owner
+	var advanced_player: int = 10 if passer != 10 else 8
+	game.players[advanced_player].pos = Vector2(0, -29)
+	for i in range(11, 22):
+		game.players[i].pos = Vector2(float(i % 5) * 7 - 14, -17)
+	game.strike(Vector2(0, -29), 0.0, 0.0, 0.65)
+	expect(advanced_player in game._offside_candidates, "offside recorded at pass instant")
+	game._take_possession(advanced_player)
+	expect(game.phase == "free_kick" and game.restart_team == 1, "offside involvement awards indirect restart")
+	game = fresh()
+	spread_players(game)
+	game.restart("throw_in", 0, Vector2(34, -15))
+	passer = game.owner
+	advanced_player = 10 if passer != 10 else 8
+	game.players[advanced_player].pos = Vector2(21, -29)
+	for i in range(11, 22):
+		game.players[i].pos = Vector2(float(i % 5) * 7 - 14, -17)
+	game.strike(Vector2(21, -29), 0.0, 0.0, 0.65)
+	expect(game._offside_candidates.is_empty(), "throw-ins are exempt from offside")
+	expect(game.ball_height > 1.5, "throw-in releases from above shoulder height")
+
+	game = fresh()
+	game.phase = "playing"
+	spread_players(game)
+	game.players[9].pos = Vector2(0, 0)
+	game.owner = 9
+	game.clock = 100.0
+	run_seconds(game, 1.0)
+	expect(game.clock > 100.0 and game.clock < 102.0, "slow-time on user possession")
+	game.clock = 2699.9
+	run_seconds(game, 1.0)
+	expect(game.phase == "halftime" and is_equal_approx(game.clock, 2700.0), "halftime stops play at 45 minutes")
+	game.start_second_half()
+	expect(game.half == 2 and game.direction(0) == 1.0 and game.restart_team == 1, "second half swaps sides and kickoff")
+	game.phase = "playing"
+	game.owner = -1
+	game.clock = 5399.9
+	run_seconds(game, 0.5)
+	expect(game.phase == "fulltime" and is_equal_approx(game.clock, 5400.0), "match terminates on 90 minutes")
+
+	# Automated user acts as a CPU during a complete match: smoke test movement,
+	# rule paths, possession transitions, restarts, goals and clock.
+	game = fresh()
+	game.aim_slowdown = false
+	var ticks := 0
+	var saw_free := false
+	var saw_opponent := false
+	while game.phase != "fulltime" and ticks < 32000:
+		if game.phase == "halftime":
+			game.start_second_half()
+		if game.can_aim():
+			if game.phase != "playing":
+				game._ai_restart()
+			else:
+				var p: Vector2 = game.players[game.owner].pos
+				if p.distance_to(Vector2(0, game.direction(0) * 52.5)) < 23.0:
+					game.strike(Vector2(1.0, game.direction(0) * 55.0), 0.0, 0.08, 1.0)
+				else:
+					game.strike(game._ai_pass(0, p), 0.0, 0.0, 0.65)
+		if game.owner == -1:
+			saw_free = true
+		elif game.players[game.owner].team == 1:
+			saw_opponent = true
+		game.tick(1.0 / 30.0)
+		ticks += 1
+	expect(game.phase == "fulltime" and game.score[0] >= 0 and game.score[1] >= 0, "autoplay reaches full-time with valid score")
+	expect(saw_free and saw_opponent, "autoplay exchanges possession")
+	print("Autoplay: %s, ticks %d, score %s" % [game.phase, ticks, game.score])
+	print("Simulation: %d/%d passed" % [checks - failures, checks])
+	quit(1 if failures else 0)

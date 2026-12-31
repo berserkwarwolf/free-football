@@ -1,0 +1,146 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.gd'
+      - '**.gdshader'
+      - '**.tscn'
+      - '**.tres'
+      - '**.svg'
+      - '**.png'
+      - '**.uid'
+      - '**.wav'
+      - '**.ogg'
+      - 'project.godot'
+      - 'export_presets.cfg'
+      - 'ci/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cancel obsolete builds before publishing an older APK as latest.
+concurrency:
+  group: free-football-android-main
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, verify and test Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GODOT: godot-freefootball
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          # GitHub-hosted Ubuntu runners already have the SDK CLI.
+          sdkmanager_bin="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager_bin" ]]; then sdkmanager_bin="$(command -v sdkmanager)"; fi
+          # yes receives SIGPIPE after all licenses have been accepted.
+          set +o pipefail
+          yes | "$sdkmanager_bin" --sdk_root="$sdk" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager_bin" --sdk_root="$sdk" 'platform-tools' 'platforms;android-36' 'build-tools;36.1.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+
+      - name: Install Godot and matching Android templates
+        run: bash ci/install-godot.sh
+
+      - name: Run Godot regression and launch checks
+        run: bash ci/run-tests.sh
+
+      - name: Export signed Android APK
+        env:
+          FREE_FOOTBALL_KEYSTORE_B64: ${{ secrets.FREE_FOOTBALL_KEYSTORE_B64 }}
+          FREE_FOOTBALL_KEY_ALIAS: ${{ secrets.FREE_FOOTBALL_KEY_ALIAS }}
+          FREE_FOOTBALL_KEY_PASSWORD: ${{ secrets.FREE_FOOTBALL_KEY_PASSWORD }}
+        run: bash ci/export-android.sh
+
+      - name: Store signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Free-Football-Android
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            build/Free-Football.apk
+            build/Free-Football.apk.sha256
+            build/signing-mode.txt
+
+      - name: Enable emulator hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Install and smoke test actual Android APK
+        run: bash ci/android-smoke.sh
+
+      - name: Save diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-evidence-${{ github.run_number }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            build/test-logs/
+            build/android-export.log
+            build/apk-signature.txt
+            build/apk-badging.txt
+            build/emulator.log
+            build/android-logcat.txt
+            build/android-game-log.txt
+            build/android-screen.png
+            build/android-menu.png
+
+
+  publish:
+    name: Publish verified APK on GitHub Releases
+    needs: build-and-test
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Free-Football-Android
+          path: release
+
+      - name: Verify downloaded APK and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: build-${{ github.run_number }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd release
+          sha256sum -c Free-Football.apk.sha256
+          printf '%s\n' 'APK de desarrollo · Android · sin publicidad ni compras.' '' 'Instalación manual: descargá Free-Football.apk y permití la instalación desde esta fuente.' > release-notes.txt
+          if [[ "$(cat signing-mode.txt)" == ephemeral ]]; then
+            printf '\n%s\n' 'Firma de pruebas nueva en cada compilación: Android puede exigir desinstalar la versión anterior para instalar esta. Esto puede borrar los datos locales. Para actualizaciones sin reinstalar, configurá una única clave privada en los secretos del repositorio.' >> release-notes.txt
+          fi
+          printf '\nPruebas: regresión Godot, arranque headless, firma y metadatos del APK, instalación, inicio de partido y primer trazo confirmado offline en emulador Android API 35.\n' >> release-notes.txt
+          gh release create "$RELEASE_TAG" Free-Football.apk Free-Football.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Free Football – build $GITHUB_RUN_NUMBER" \
+            --notes-file release-notes.txt --latest
