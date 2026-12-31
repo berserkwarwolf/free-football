@@ -127,7 +127,7 @@ func _run() -> void:
 	if graphics: graphics.pressed.emit()
 	check(graphics!=null and game.quality==2 and not game.auto_quality,"graphics level can be chosen")
 	game._exit_game()
-	var weather:=_button(game,"Clima: Día")
+	var weather:=_button(game,"Clima: Estadio al anochecer")
 	if weather: weather.pressed.emit()
 	check(weather!=null and game.world.atmosphere.preset==1,"ambience can be chosen")
 	# Kick height comes from the finger speed just before release.

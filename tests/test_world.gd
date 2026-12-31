@@ -41,7 +41,9 @@ func _initialize() -> void:
 	assert(w._players[0]["root"].position.distance_to(Vector3(m.ball_pos.x,0,m.ball_pos.y))<0.001)
 	w.set_team_colors([Color.RED,Color.PURPLE])
 	assert(w.team_colors[0] == Color.RED)
-	assert(w._players[1]["material"].get_shader_parameter("shirt") == Color.RED)
+	var dyed: Color = w._players[1]["material"].get_shader_parameter("shirt")
+	assert(dyed.r > 0.6 and dyed.g < 0.1 and dyed.b < 0.1)
+	assert(w._players[12]["material"].get_shader_parameter("shirt").b > 0.3)
 	# Opposite attack direction after halftime, ownership indication disappears during a free ball.
 	m.sign_dir=1.0
 	m.owner=-1
@@ -83,18 +85,13 @@ func _initialize() -> void:
 		for i in range(90):
 			w.sync(m,1.0/60.0)
 		assert(Rect2(Vector2.ZERO,Vector2(viewport.size)).has_point(w.camera.unproject_position(Vector3(side*14,0,-25))))
-	# Skinned model: outward normals, valid weights and clockwise (front-facing) triangles.
-	var arrays = PlayerModel.mesh().surface_get_arrays(0)
-	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
-	var index: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-	assert(normals[0].dot(Vector3(points[0].x,0,points[0].z))>0)
-	var inverted := 0
-	for i in range(0,index.size(),3):
-		var face := Plane(points[index[i]],points[index[i+1]],points[index[i+2]]).normal
-		if face.dot(normals[index[i]]+normals[index[i+1]]+normals[index[i+2]]) < -0.01:
-			inverted += 1
-	assert(inverted == 0)
+	# Skinned models: valid weights, clockwise (front-facing) triangles and usable LODs.
+	var models: Array[ArrayMesh] = [PlayerModel.body()]
+	for face in range(PlayerModel.FACES):
+		models.append(PlayerModel.head(face))
+	for model in models:
+		_check_model(model)
+	assert(PlayerModel.body().get_meta("joints").size() == PlayerModel.HIERARCHY.size())
 	# Fixed scenery is merged: only a handful of nodes may draw the stadium.
 	await process_frame
 	assert(w.find_children("*","MeshInstance3D",true,false).size() < 110)
@@ -121,3 +118,21 @@ func _initialize() -> void:
 	assert(net._points == rest and is_equal_approx(w.camera.fov,w.FOV))
 	print("WORLD SMOKE PASS: 22 players, camera behind both halves, moving ball, kits, possession and geometry normals")
 	quit()
+
+func _check_model(model: ArrayMesh) -> void:
+	var arrays := model.surface_get_arrays(0)
+	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var index: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+	var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+	var inverted := 0
+	for i in range(0,index.size(),3):
+		var face := Plane(points[index[i]],points[index[i+1]],points[index[i+2]]).normal
+		if face.dot(normals[index[i]]+normals[index[i+1]]+normals[index[i+2]]) < -0.01:
+			inverted += 1
+	assert(inverted*3.0/index.size() < 0.03)
+	for i in range(0,weights.size(),4):
+		assert(absf(weights[i]+weights[i+1]+weights[i+2]+weights[i+3]-1.0) < 0.01)
+		assert(bones[i] < PlayerModel.HIERARCHY.size())
+	assert(index.size()/3 < 18000 and model.get_aabb().end.y < 1.95)

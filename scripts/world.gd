@@ -21,6 +21,7 @@ var _goal_metal: StandardMaterial3D
 var _unit_box: BoxMesh
 var _limb_mesh: CylinderMesh
 var atmosphere: Atmosphere
+var arena: Arena
 var effects: MatchEffects
 var quality := 1
 var _nets: Array[GoalNet] = []
@@ -48,13 +49,16 @@ const FOV := 58.0
 ## Slightly taller view on upright phones.
 const PORTRAIT_FOV := 60.0
 var portrait := false
-const SKINS := ["#d5a27f", "#a76a49", "#70432e", "#e1b18d", "#ad7859", "#563424"]
-const HAIRS := ["#27231f", "#101716", "#5d3c25", "#574631", "#30231e", "#8a6a3c"]
+## One per face in arte/jugadores.py.
+const SKINS := ["#e0a988", "#7a4a33", "#cf9470", "#643c2b", "#d7a27a", "#9a6244"]
+const HAIRS := ["#6b4426", "#1b1413", "#3a2519", "#17110f", "#1d1816", "#231714", "#a8763c", "#241813", "#59331f", "#120e0d", "#2a211d", "#3a2118", "#332019", "#171112", "#8a5a30", "#1f1614", "#16120f", "#1a1210"]
 const GRASS_SHADER := """
 shader_type spatial;
 uniform sampler2D field : repeat_enable, filter_linear_mipmap;
 uniform sampler2D blades : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform float wet = 0.0;
+uniform vec3 turf_light : source_color = vec3(0.4, 0.6, 0.2);
+uniform vec3 turf_dark : source_color = vec3(0.2, 0.4, 0.1);
 varying vec3 p;
 void vertex(){ p=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz; }
 float spot(vec2 q, vec2 radius) { return 1.0 - smoothstep(0.25, 1.0, length(q / radius)); }
@@ -71,10 +75,12 @@ void fragment(){
     float lean = smoothstep(0.25 - edge, 0.25 + edge, phase) * 2.0 - 1.0;
     vec3 to_eye = normalize(CAMERA_POSITION_WORLD - p);
     float sheen = lean * clamp(to_eye.z * 1.6, -1.0, 1.0);
-    vec3 turf = mix(vec3(0.142, 0.238, 0.070), vec3(0.182, 0.292, 0.086), 0.5 + 0.5 * sheen);
-    turf *= 0.86 + 0.28 * mid;
-    turf *= 0.74 + 0.52 * fine;
-    turf = mix(turf, turf * vec3(1.30, 1.12, 0.80), smoothstep(0.52, 0.75, broad));
+    // Flat bands of colour broken by long brush strokes.
+    float stroke = texture(field, p.xz * vec2(0.52, 0.045) + broad * 0.2).r;
+    float dabs = texture(blades, p.xz * vec2(1.10, 0.16)).b;
+    vec3 turf = mix(turf_dark, turf_light, clamp(0.5 + 0.42 * sheen + (stroke - 0.5) * 0.7, 0.0, 1.0));
+    turf *= 0.80 + 0.40 * dabs;
+    turf = mix(turf, turf * vec3(1.18, 1.08, 0.80), smoothstep(0.52, 0.75, broad));
     // Wear follows play: goalmouths, penalty and centre spots, with ragged edges.
     float goalmouth = spot(vec2(warped.x, abs(warped.y) - 50.6), vec2(6.2, 3.0));
     float spots = spot(vec2(warped.x, abs(warped.y) - 41.5), vec2(1.6, 1.4)) + spot(warped, vec2(2.4, 2.0));
@@ -83,10 +89,9 @@ void fragment(){
     vec3 c = mix(turf, soil, wear);
     float puddle = wet * smoothstep(0.63, 0.73, broad * 0.65 + mid * 0.35);
     ALBEDO = c * mix(1.0, 0.72, wet);
-    vec3 n = vec3(blade.r - 0.5, 0.0, blade.g - 0.5) * mix(1.1, 0.5, wet) * (1.0 - puddle * 0.9);
+    vec3 n = vec3(blade.r - 0.5, 0.0, blade.g - 0.5) * mix(0.6, 0.4, wet) * (1.0 - puddle * 0.9);
     n.z += lean * 0.10;
     NORMAL = normalize((VIEW_MATRIX * vec4(normalize(vec3(n.x, 1.0, n.z)), 0.0)).xyz);
-    BACKLIGHT = turf * 0.35 * (1.0 - wear);
     ROUGHNESS = mix(mix(0.88, 0.60, wet), 0.10, puddle);
     SPECULAR = mix(0.22, 0.55, wet);
 }"""
@@ -105,7 +110,7 @@ void vertex(){
     face = INSTANCE_CUSTOM.rgb;
 }
 void fragment(){
-    ALBEDO = mix(COLOR.rgb, face, step(0.5, head)) * UV2.y;
+    ALBEDO = mix(COLOR.rgb, face, step(0.5, head)) * UV2.y * 0.82;
     ROUGHNESS = 0.9;
     SPECULAR = 0.2;
 }"""
@@ -171,6 +176,9 @@ func build() -> void:
 	atmosphere = Atmosphere.new()
 	add_child(atmosphere)
 	atmosphere.build()
+	arena = Arena.new()
+	add_child(arena)
+	arena.build(atmosphere.field)
 	_pitch()
 	_stadium()
 	_goals()
@@ -209,10 +217,15 @@ func set_ambience(index: int) -> void:
 	atmosphere.apply(index)
 	var p := atmosphere.current()
 	_grass.set_shader_parameter("wet", p.wet)
+	_grass.set_shader_parameter("turf_light", p.turf_light)
+	_grass.set_shader_parameter("turf_dark", p.turf_dark)
+	arena.apply(p)
 	_contact.set_shader_parameter("floodlit", p.stars)
 	_asphalt.roughness = 0.35 if p.wet > 0.0 else 0.92
 	for model in _players:
 		model["material"].set_shader_parameter("wet", p.wet)
+		model["material"].set_shader_parameter("rim", p.rim)
+		model["material"].set_shader_parameter("rim_power", p.rim_power)
 
 ## 0 low, 1 medium, 2 high.
 func set_quality(level: int) -> void:
@@ -220,9 +233,12 @@ func set_quality(level: int) -> void:
 	if not _initialized:
 		return
 	atmosphere.set_quality(quality)
+	arena.set_quality(quality)
 	_contact.set_shader_parameter("strength", 0.75 if quality == 0 else 0.5)
 	var viewport := get_viewport()
 	if viewport:
+		# Pixels of error allowed before a player drops to a lighter mesh.
+		viewport.mesh_lod_threshold = [4.0, 2.0, 1.0][quality]
 		viewport.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][quality]
 
 ## Join the fixed scenery that shares a material into a single draw call.
@@ -230,7 +246,7 @@ func _merge_static() -> void:
 	var groups := {}
 	for node in find_children("*", "MeshInstance3D", true, false):
 		var item := node as MeshInstance3D
-		if atmosphere.is_ancestor_of(item) or item is GoalNet or item.mesh is ImmediateMesh or item.material_override == _grass:
+		if atmosphere.is_ancestor_of(item) or arena.is_ancestor_of(item) or item is GoalNet or item.mesh is ImmediateMesh or item.material_override == _grass:
 			continue
 		var place := item.transform
 		var parent := item.get_parent()
@@ -270,6 +286,7 @@ func _flag_poles() -> void:
 	_paint_flags()
 
 func _paint_flags() -> void:
+	arena.set_teams(team_colors)
 	for team in range(2):
 		_flags[team].set_shader_parameter("first", team_colors[team])
 		_flags[team].set_shader_parameter("second", Color("#f2f2ea"))
@@ -443,20 +460,20 @@ func _goals() -> void:
 		_nets.append(cloth)
 
 func _stadium() -> void:
-	var structure := _mat(Color("#4d585e"))
-	var treads := _mat(Color("#7b8387"))
-	var blue := _mat(Color("#244b6e"))
-	var fascia := _mat(Color("#263b46"))
+	var structure := _mat(Color("#2b2d3e"))
+	var treads := _mat(Color("#34374a"))
+	var blue := _mat(Color("#34406e"))
+	var fascia := _mat(Color("#2e3354"))
 	var steel := _mat(Color("#9aa3a6"),0.55)
-	var board := _mat(Color("#07594e"))
-	var board_alt := _mat(Color("#193449"))
+	var board := _mat(Color("#2f4a86"))
+	var board_alt := _mat(Color("#7a3038"))
 	var crowd_material := _mat(Color.WHITE)
 	crowd_material.vertex_color_use_as_albedo = true
 	var r := RandomNumberGenerator.new()
 	r.seed = 9341
 	var crowd_palette: Array[Color] = [
-		Color("#2b3841"),Color("#344b64"),Color("#8a9ca4"),Color("#d1d9db"),Color("#315e87"),
-		Color("#825448"),Color("#aba07c"),Color("#416e70"),Color("#a1b1ba"),Color("#40515a")
+		Color("#39408c"),Color("#4a62b8"),Color("#7f95d8"),Color("#d0d6f2"),Color("#3a6cc0"),
+		Color("#a8566a"),Color("#5a4a9c"),Color("#4d92c4"),Color("#8d9ce0"),Color("#2f3470")
 	]
 	var seat_mesh := BoxMesh.new()
 	seat_mesh.size = Vector3(0.50,0.30,0.46)
@@ -491,8 +508,8 @@ func _stadium() -> void:
 				var local := Vector3((float(column)/columns-0.5)*length,ht+0.19,rz+0.12)
 				var pos := outward*start + basis*local
 				seat_trans.append(Transform3D(basis,pos))
-				seat_colors.append(Color("#285575") if row<7 else Color("#3b6684"))
-				if r.randf()>0.67:
+				seat_colors.append(Color("#2c3560") if row<7 else Color("#343d68"))
+				if r.randf()>0.90:
 					continue
 				var t := pos+Vector3(0,0.39,0)
 				var height := r.randf_range(0.94,1.08)
@@ -591,15 +608,23 @@ func _build_player(index: int, team: int) -> Dictionary:
 	root.add_child(skeleton)
 	var material := ShaderMaterial.new()
 	material.shader = PlayerModel.shader()
-	material.set_shader_parameter("skin",Color(SKINS[(index*5+int(index/3.0))%SKINS.size()]))
-	material.set_shader_parameter("hair",Color(HAIRS[(index*3+1)%HAIRS.size()]))
+	material.set_shader_parameter("beard",[0.0,0.85,0.35,0.0,0.7,0.2,0.0][index%7])
+	material.set_shader_parameter("sleeves",1.0 if index%4==2 or index%11==0 else 0.0)
+	material.set_shader_parameter("gloves",1.0 if index%11==0 else 0.0)
+	material.set_shader_parameter("boots",Color(["#e8c33c","#d8dce8","#e05a3a","#e8a030"][index%4]))
 	material.set_shader_parameter("folds",_grass.get_shader_parameter("blades"))
-	var body := MeshInstance3D.new()
-	body.mesh = PlayerModel.mesh()
-	body.material_override = material
-	skeleton.add_child(body)
-	body.skin = skeleton.create_skin_from_rest_transforms()
-	body.skeleton = NodePath("..")
+	var face := (index*5+team*2)%PlayerModel.FACES
+	material.set_shader_parameter("skin",Color(SKINS[face]))
+	material.set_shader_parameter("hair",Color(HAIRS[(face+(index%3)*6)%HAIRS.size()]))
+	material.set_shader_parameter("iris",Color(["#4a6f8f","#3a2114","#5a6a3a","#2f1a10","#4a2c18","#3a2214"][face]))
+	var skin := skeleton.create_skin_from_rest_transforms()
+	for mesh in [PlayerModel.body(),PlayerModel.head(face)]:
+		var part := MeshInstance3D.new()
+		part.mesh = mesh
+		part.material_override = material
+		skeleton.add_child(part)
+		part.skin = skin
+		part.skeleton = NodePath("..")
 	var back := BoneAttachment3D.new()
 	skeleton.add_child(back)
 	back.bone_name = "SPINE"
@@ -610,7 +635,7 @@ func _build_player(index: int, team: int) -> Dictionary:
 	label.outline_size = 5
 	label.modulate = Color("#f7f8ee")
 	label.outline_modulate = Color(0,0,0,0.38)
-	label.position = Vector3(0,0.20,0.131)
+	label.position = Vector3(0,0.21,0.150)
 	label.no_depth_test = false
 	label.visibility_range_end = 48.0
 	back.add_child(label)
@@ -624,15 +649,26 @@ func _dress(model: Dictionary) -> void:
 	var team: int = model["team"]
 	var material: ShaderMaterial = model["material"]
 	var shirt := team_colors[team]
-	var shorts := shirt.darkened(0.38)
+	# Dyed cloth, not plastic: the flag colour a little deeper.
+	shirt = Color.from_hsv(shirt.h,minf(1.0,shirt.s*1.04),shirt.v*0.70)
+	var shorts := shirt.darkened(0.42)
+	# Warm kits take gold trim, cold ones take sky blue, pale ones a dark tone.
+	var warm := shirt.h < 0.17 or shirt.h > 0.85
+	var accent := Color("#f6c445") if warm else Color("#5cc0e4")
+	if shirt.s < 0.2:
+		accent = Color("#3d4a78")
+	elif shirt.h > 0.10 and shirt.h < 0.17:
+		accent = Color("#2c4a8c")
 	if model["index"]%11 == 0:
 		# Goalkeepers wear their own colour, as the laws require.
 		shirt = Color("#d7dd3c") if team == 0 else Color("#2b2f38")
 		shorts = Color("#20252b")
+		accent = Color("#3a7f5c") if team == 0 else Color("#e8894a")
 	material.set_shader_parameter("shirt",shirt)
 	material.set_shader_parameter("shorts",shorts)
 	material.set_shader_parameter("socks",shirt.lightened(0.08))
-	material.set_shader_parameter("hoops",0.0 if team == 0 or model["index"]%11 == 0 else 1.0)
+	material.set_shader_parameter("accent",accent)
+	material.set_shader_parameter("kit",2.0 if model["index"]%11 == 0 else float(team))
 
 func _act(model: Dictionary, action: String, length: float, side := 1.0) -> void:
 	model["action"] = action
@@ -696,7 +732,7 @@ func _build_ball() -> void:
 				for vert in tri:
 					st.set_normal(vert)
 					st.add_vertex(vert*0.1118)
-	_instance(st.commit(),_dark,Vector3.ZERO,_ball)
+	_instance(st.commit(),_mat(Color("#c08a35"),0.45),Vector3.ZERO,_ball)
 
 func set_team_colors(colors: Array[Color]) -> void:
 	if colors.size() != 2:
@@ -775,6 +811,7 @@ func sync(match_data, delta: float) -> void:
 		_owner_ring.position = Vector3(p.x,0.034,p.y)
 	_camera_sync(match_data,delta,controlled)
 	atmosphere.follow(camera)
+	arena.follow(camera,_ball.position,_excitement)
 
 ## Turn simulation events into gestures. Purely visual: no rule reads them.
 func _detect_actions(match_data) -> void:
@@ -895,6 +932,7 @@ func _play_goal(delta: float) -> void:
 	camera.fov = lerpf(31.0,25.0,smoothstep(0.0,2.6,_goal_time))*(1.9 if portrait else 1.0)
 	camera.look_at(to)
 	atmosphere.follow(camera)
+	arena.follow(camera,_ball.position,_excitement)
 
 func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 	# Camera always sits behind the play, so a screen gesture reads as a shot

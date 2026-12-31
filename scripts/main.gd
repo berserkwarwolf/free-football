@@ -201,7 +201,7 @@ func _load_settings() -> void:
 	var file := ConfigFile.new()
 	if DisplayServer.get_name() == "headless" or file.load(SETTINGS_FILE) != OK:
 		return
-	ambience = clampi(int(file.get_value("graficos","ambiente",0)),0,Atmosphere.NAMES.size()-1)
+	ambience = clampi(int(file.get_value("graficos","clima",0)),0,Atmosphere.NAMES.size()-1)
 	quality = clampi(int(file.get_value("graficos","calidad",1)),0,2)
 	auto_quality = bool(file.get_value("graficos","automatico",true))
 
@@ -209,7 +209,7 @@ func _save_settings() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var file := ConfigFile.new()
-	file.set_value("graficos","ambiente",ambience)
+	file.set_value("graficos","clima",ambience)
 	file.set_value("graficos","calidad",quality)
 	file.set_value("graficos","automatico",auto_quality)
 	file.save(SETTINGS_FILE)

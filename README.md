@@ -10,7 +10,7 @@ Juego original de fútbol 3D para Android. Partidos libres contra la IA, sin des
 - **Mano a mano:** cuando un rival te encara (o vos a él) el juego espera y cada uno elige una acción, como en piedra, papel o tijera. Amague gana a Barrida, Caño gana a Aguantar y Autopase gana a Quite; cada una pierde con otra y empata con la tercera (pelota suelta).
 - **Definición de primera:** si un centro elevado le llega a un compañero cerca del arco, podés cabecear, hacer una volea o una chilena dibujando el tiro antes de que baje la pelota. En los tiros libres cercanos hay barrera y en los córners el área se llena.
 - El partido sigue con dos tiempos de 45 minutos simulados, marcador, goles, laterales, córners, saques de arco, tiros libres, penales y fuera de juego simplificado.
-- Elegí el clima (**Día, Atardecer, Noche o Lluvia**) en el menú y la calidad gráfica (**Bajo, Medio, Alto**) en la pausa. Si el teléfono no llega a unos 40 cuadros por segundo, la calidad baja sola.
+- Elegí el clima (**Estadio al anochecer, Día, Atardecer, Noche o Lluvia**) en el menú y la calidad gráfica (**Bajo, Medio, Alto**) en la pausa. Si el teléfono no llega a unos 40 cuadros por segundo, la calidad baja sola.
 - Los goles tienen festejo, con la red en movimiento; un toque lo saltea.
 - La cámara sigue al jugador o la pelota desde una perspectiva elevada detrás de la jugada. Incluye minimapa y menú de pausa.
 
@@ -22,7 +22,7 @@ El APK se puede instalar manualmente en Android compatible con Godot/OpenGL ES 3
 
 ## Desarrollo
 
-Godot 4.8 estable, renderizador Compatibility, escenas y recursos propios generados en código. Abrir `project.godot` en Godot. En PC se puede jugar con el mouse; Escape abre la pausa.
+Godot 4.8 estable, renderizador Compatibility, escenas y recursos propios, casi todos generados en código. Los jugadores se modelan en Blender con `arte/generar.sh`. Abrir `project.godot` en Godot. En PC se puede jugar con el mouse; Escape abre la pausa.
 
 ```sh
 GODOT=godot bash ci/run-tests.sh
@@ -32,7 +32,9 @@ GODOT=godot bash ci/run-tests.sh
 |---|---|
 | Simulación, IA y reglas | `scripts/match.gd` |
 | Estadio, césped, tribunas y cámara | `scripts/world.gd` |
-| Modelo del jugador, esqueleto y animaciones | `scripts/player_model.gd` |
+| Esqueleto, animaciones y pintura del jugador | `scripts/player_model.gd` |
+| Modelos de los jugadores y cómo rehacerlos | `models/`, `arte/` |
+| Estadio cerrado, humo y mechones de pasto | `scripts/arena.gd` |
 | Cielo, montañas, luz, niebla y lluvia | `scripts/atmosphere.gd` |
 | Red de los arcos (tela Verlet) | `scripts/goal_net.gd` |
 | Partículas y estela de la pelota | `scripts/match_effects.gd` |
@@ -44,6 +46,6 @@ Qué técnicas gráficas se usan, cuáles se descartaron y por qué: [GRAFICOS.m
 
 ## Alcance de la versión 0.1
 
-Primera versión jugable, con geometría 3D estilizada, proporciones humanas, césped y estadio procedurales. No pretende ser una simulación fotorrealista, ni una reproducción de otro juego. IA, física, animaciones, árbitro y reglas son aproximaciones destinadas a un partido arcade accesible. No hay planteles reales, sustituciones, tarjetas, lesiones, multijugador ni compras. La validación del rendimiento y la comodidad de juego en un teléfono real queda pendiente de pruebas en dispositivos.
+Primera versión jugable, con estética pintada, futbolistas modelados, césped y estadio procedurales. No pretende ser una simulación fotorrealista, ni una reproducción de otro juego. IA, física, animaciones, árbitro y reglas son aproximaciones destinadas a un partido arcade accesible. No hay planteles reales, sustituciones, tarjetas, lesiones, multijugador ni compras. La validación del rendimiento y la comodidad de juego en un teléfono real queda pendiente de pruebas en dispositivos.
 
 El workflow genera un APK de desarrollo firmado; mientras no se configure una clave privada persistente en los Secrets del repositorio, cada compilación tendrá una firma distinta (Android puede exigir una instalación nueva). No guardar claves privadas en el repositorio público.

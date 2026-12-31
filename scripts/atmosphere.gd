@@ -3,27 +3,46 @@ extends Node3D
 ## Sky, sun, skylight, distance haze, mountains, stadium light beams and rain.
 ## Everything is generated locally. Fields computed once at start-up stay static.
 
-const NAMES := ["Día", "Atardecer", "Noche", "Lluvia"]
+const NAMES := ["Estadio al anochecer", "Día", "Atardecer", "Noche", "Lluvia"]
 const PRESETS := [
+	{ # Closed stadium at dusk: violet shade, warm light through the arcade
+		"zenith": Color("#2b2a78"), "horizon": Color("#d8789a"), "ground": Color("#4a4a70"),
+		"cloud": Color("#f0a0a8"), "cloud_dark": Color("#5a4690"), "coverage": 0.50, "stars": 0.0,
+		"sun_angles": Vector3(-43, 38, 0), "sun": Color("#ffe2bd"), "sun_energy": 1.10, "sky_light": 1.18,
+		"haze": 0.0030, "glow_tint": Color("#ff9d88"), "alpenglow": 0.6, "lamps": 0.7, "wet": 0.0, "fog": 0.0046,
+		"contrast": 1.08, "saturation": 1.12, "exposure": 1.0,
+		"arena": true, "ambient": Color("#9a92e0"), "ambient_mix": 0.25, "rim": Color("#ffb48c"), "rim_power": 1.0,
+		"arena_shade": Color("#2c2c62"), "arena_mist": Color("#6474cc"), "arch_low": Color("#ff8a5c"), "arch_high": Color("#f0607c"),
+		"turf_light": Color("#63803a"), "turf_dark": Color("#355c31"),
+	},
 	{ # Clear afternoon
 		"zenith": Color("#2f6fb8"), "horizon": Color("#b9d3e6"), "ground": Color("#66705c"),
 		"cloud": Color("#ffffff"), "cloud_dark": Color("#8fa3b5"), "coverage": 0.50, "stars": 0.0,
-		"sun_angles": Vector3(-52, 31, 0), "sun": Color("#fff0d6"), "sun_energy": 1.75, "sky_light": 1.15,
+		"sun_angles": Vector3(-52, 31, 0), "sun": Color("#fff0d6"), "sun_energy": 1.20, "sky_light": 0.85,
 		"haze": 0.0019, "glow_tint": Color("#fff0d6"), "alpenglow": 0.0, "lamps": 0.0, "wet": 0.0, "fog": 0.0,
+		"arena": false, "ambient": Color("#8fa4e6"), "ambient_mix": 0.45, "rim": Color("#fff0cc"), "rim_power": 0.6,
+		"arena_shade": Color("#3a4a78"), "arena_mist": Color("#7f98d8"), "arch_low": Color("#ffd9a0"), "arch_high": Color("#e0b0a0"),
+		"turf_light": Color("#5f8438"), "turf_dark": Color("#356330"),
 		"contrast": 1.04, "saturation": 1.0, "exposure": 1.0,
 	},
 	{ # Low sun: long shadows and alpenglow on the snow
 		"zenith": Color("#31518f"), "horizon": Color("#f0a878"), "ground": Color("#6a5c50"),
 		"cloud": Color("#ffc9a0"), "cloud_dark": Color("#75608a"), "coverage": 0.54, "stars": 0.0,
-		"sun_angles": Vector3(-25, 62, 0), "sun": Color("#ffb878"), "sun_energy": 2.9, "sky_light": 1.75,
+		"sun_angles": Vector3(-25, 62, 0), "sun": Color("#ffb878"), "sun_energy": 1.55, "sky_light": 1.10,
 		"haze": 0.0024, "glow_tint": Color("#ff9d66"), "alpenglow": 1.0, "lamps": 0.35, "wet": 0.0, "fog": 0.0,
+		"arena": false, "ambient": Color("#8a78c8"), "ambient_mix": 0.45, "rim": Color("#ffb070"), "rim_power": 1.1,
+		"arena_shade": Color("#4a3560"), "arena_mist": Color("#a080c0"), "arch_low": Color("#ffa050"), "arch_high": Color("#e07060"),
+		"turf_light": Color("#5a8a3c"), "turf_dark": Color("#356030"),
 		"contrast": 1.05, "saturation": 1.08, "exposure": 1.0,
 	},
 	{ # Blue hour under floodlights
 		"zenith": Color("#0a1738"), "horizon": Color("#3f5f98"), "ground": Color("#3a4a4c"),
 		"cloud": Color("#4a5c86"), "cloud_dark": Color("#141d38"), "coverage": 0.46, "stars": 1.0,
-		"sun_angles": Vector3(-79, 24, 0), "sun": Color("#eef4ff"), "sun_energy": 1.6, "sky_light": 1.1,
-		"haze": 0.0030, "glow_tint": Color("#5874ad"), "alpenglow": 0.0, "lamps": 1.0, "wet": 0.0, "fog": 0.0,
+		"sun_angles": Vector3(-79, 24, 0), "sun": Color("#eef4ff"), "sun_energy": 1.05, "sky_light": 0.85,
+		"haze": 0.0030, "glow_tint": Color("#5874ad"), "alpenglow": 0.0, "lamps": 1.0, "wet": 0.0, "fog": 0.0038,
+		"arena": true, "ambient": Color("#6f86e0"), "ambient_mix": 0.30, "rim": Color("#bcd6ff"), "rim_power": 0.9,
+		"arena_shade": Color("#161a48"), "arena_mist": Color("#4458b0"), "arch_low": Color("#ffb060"), "arch_high": Color("#c86a50"),
+		"turf_light": Color("#4f7a3c"), "turf_dark": Color("#285634"),
 		"contrast": 1.07, "saturation": 1.04, "exposure": 1.0,
 	},
 	{ # Overcast rain
@@ -31,6 +50,9 @@ const PRESETS := [
 		"cloud": Color("#9aa6ae"), "cloud_dark": Color("#55616c"), "coverage": 0.12, "stars": 0.0,
 		"sun_angles": Vector3(-64, 24, 0), "sun": Color("#dfe8ee"), "sun_energy": 0.75, "sky_light": 1.5,
 		"haze": 0.0055, "glow_tint": Color("#a7b4bb"), "alpenglow": 0.0, "lamps": 0.75, "wet": 1.0, "fog": 0.0016,
+		"arena": false, "ambient": Color("#93a5c4"), "ambient_mix": 0.55, "rim": Color("#d4e2f0"), "rim_power": 0.45,
+		"arena_shade": Color("#38405a"), "arena_mist": Color("#7886a8"), "arch_low": Color("#ffd0a0"), "arch_high": Color("#c0a0a0"),
+		"turf_light": Color("#5c7d40"), "turf_dark": Color("#365d36"),
 		"contrast": 1.02, "saturation": 0.92, "exposure": 1.0,
 	},
 ]
@@ -431,14 +453,18 @@ func apply(index: int) -> void:
 		_sky_material.set_shader_parameter(key, p[key])
 	var night: float = p.stars
 	_sky_material.set_shader_parameter("sun_dir", toward)
+	# The closed bowl hides the scenery behind it.
+	for scenery in ["Mountains", "Forest"]:
+		get_node(scenery).visible = not p.arena
 	_sky_material.set_shader_parameter("sun_disc", 0.0 if night > 0.0 or p.wet > 0.0 else 1.0)
 	environment.ambient_light_energy = p.sky_light
-	# At night four floodlight pylons fill the shadows; a flat term stands for them.
-	environment.ambient_light_color = Color("#8d9fc4")
-	environment.ambient_light_sky_contribution = lerpf(1.0, 0.45, p.stars)
+	# Coloured shade is the base of the painted look.
+	environment.ambient_light_color = p.ambient
+	environment.ambient_light_sky_contribution = p.ambient_mix
 	environment.fog_enabled = p.fog > 0.0
 	environment.fog_density = p.fog
-	environment.fog_light_color = p.horizon
+	# Inside the bowl the haze takes the colour of the floodlit air.
+	environment.fog_light_color = p.arena_mist if p.arena else p.horizon
 	environment.fog_sky_affect = 0.0
 	environment.adjustment_contrast = p.contrast
 	environment.adjustment_saturation = p.saturation
