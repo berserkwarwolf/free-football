@@ -15,26 +15,135 @@ var _initialized := false
 var _camera_initialized := false
 var _camera_corner := false
 var _last_ball := Vector2.ZERO
-var _shirt: Array[StandardMaterial3D] = []
-var _shorts: Array[StandardMaterial3D] = []
-var _socks: Array[StandardMaterial3D] = []
-var _skin: Array[StandardMaterial3D] = []
-var _hair: Array[StandardMaterial3D] = []
-var _boots: StandardMaterial3D
 var _white: StandardMaterial3D
 var _dark: StandardMaterial3D
 var _goal_metal: StandardMaterial3D
-var _unit_sphere: SphereMesh
 var _unit_box: BoxMesh
-var _shirt_mesh: ArrayMesh
-var _shorts_mesh: ArrayMesh
-var _cap_mesh: CapsuleMesh
 var _limb_mesh: CylinderMesh
-var _boot_mesh: SphereMesh
+var atmosphere: Atmosphere
+var effects: MatchEffects
+var quality := 1
+var _nets: Array[GoalNet] = []
+var _grass: ShaderMaterial
+var _asphalt: StandardMaterial3D
+var _lamp: StandardMaterial3D
+var _crowd: ShaderMaterial
+var _flags: Array[ShaderMaterial] = []
+var _contact: ShaderMaterial
+var _contacts: MultiMesh
+var _excitement := 0.0
+var _last_owner := -1
+# A goal is shown while the simulation waits: ball in the net, then kick-off.
+var _goal_time := -1.0
+var _goal_side := 1.0
+var _goal_scorer := -1
+var _goal_team := 0
+var _goal_ball := Vector3.ZERO
+var _goal_velocity := Vector3.ZERO
 var _camera_target := Vector3.ZERO
 
 const HALF_WIDTH := 34.0
 const HALF_LENGTH := 52.5
+const FOV := 58.0
+const SKINS := ["#d5a27f", "#a76a49", "#70432e", "#e1b18d", "#ad7859", "#563424"]
+const HAIRS := ["#27231f", "#101716", "#5d3c25", "#574631", "#30231e", "#8a6a3c"]
+const GRASS_SHADER := """
+shader_type spatial;
+uniform sampler2D field : repeat_enable, filter_linear_mipmap;
+uniform sampler2D blades : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform float wet = 0.0;
+varying vec3 p;
+void vertex(){ p=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz; }
+float spot(vec2 q, vec2 radius) { return 1.0 - smoothstep(0.25, 1.0, length(q / radius)); }
+void fragment(){
+    // Noise is precomputed and mipmapped: cheaper than hashing and free of shimmer.
+    vec3 blade = texture(blades, p.xz * 0.42).rgb;
+    float fine = texture(blades, p.xz * vec2(0.95, 0.80) + 0.37).b;
+    float broad = texture(field, p.xz * 0.017).r;
+    float mid = texture(field, p.xz * 0.11).r;
+    vec2 warped = p.xz + (vec2(broad, mid) - 0.5) * 5.0;
+    // Mown bands lean towards or away from the viewer, so they swap with the camera.
+    float phase = abs(fract((p.z + 52.5) / 12.0) - 0.5);
+    float edge = fwidth(p.z) / 12.0 + 0.004;
+    float lean = smoothstep(0.25 - edge, 0.25 + edge, phase) * 2.0 - 1.0;
+    vec3 to_eye = normalize(CAMERA_POSITION_WORLD - p);
+    float sheen = lean * clamp(to_eye.z * 1.6, -1.0, 1.0);
+    vec3 turf = mix(vec3(0.142, 0.238, 0.070), vec3(0.182, 0.292, 0.086), 0.5 + 0.5 * sheen);
+    turf *= 0.86 + 0.28 * mid;
+    turf *= 0.74 + 0.52 * fine;
+    turf = mix(turf, turf * vec3(1.30, 1.12, 0.80), smoothstep(0.52, 0.75, broad));
+    // Wear follows play: goalmouths, penalty and centre spots, with ragged edges.
+    float goalmouth = spot(vec2(warped.x, abs(warped.y) - 50.6), vec2(6.2, 3.0));
+    float spots = spot(vec2(warped.x, abs(warped.y) - 41.5), vec2(1.6, 1.4)) + spot(warped, vec2(2.4, 2.0));
+    float wear = clamp((goalmouth * 1.15 + spots * 0.7) * smoothstep(0.30, 0.68, mid * 0.6 + fine * 0.4), 0.0, 0.85);
+    vec3 soil = mix(vec3(0.20, 0.185, 0.095), vec3(0.29, 0.265, 0.145), fine);
+    vec3 c = mix(turf, soil, wear);
+    float puddle = wet * smoothstep(0.63, 0.73, broad * 0.65 + mid * 0.35);
+    ALBEDO = c * mix(1.0, 0.72, wet);
+    vec3 n = vec3(blade.r - 0.5, 0.0, blade.g - 0.5) * mix(1.1, 0.5, wet) * (1.0 - puddle * 0.9);
+    n.z += lean * 0.10;
+    NORMAL = normalize((VIEW_MATRIX * vec4(normalize(vec3(n.x, 1.0, n.z)), 0.0)).xyz);
+    BACKLIGHT = turf * 0.35 * (1.0 - wear);
+    ROUGHNESS = mix(mix(0.88, 0.60, wet), 0.10, puddle);
+    SPECULAR = mix(0.22, 0.55, wet);
+}"""
+const CROWD_SHADER := """
+shader_type spatial;
+uniform float excitement = 0.0;
+uniform float wet = 0.0;
+varying float head;
+varying vec3 face;
+void vertex(){
+    // The whole crowd is animated on the GPU from a per-seat phase.
+    float beat = TIME * mix(1.1, 9.0 + INSTANCE_CUSTOM.a * 3.0, step(0.05, excitement)) + INSTANCE_CUSTOM.a * 40.0;
+    VERTEX.y += abs(sin(beat)) * 0.34 * excitement * step(0.12, INSTANCE_CUSTOM.a);
+    VERTEX.x += sin(beat * 0.5) * 0.030 * VERTEX.y;
+    head = UV2.x;
+    face = INSTANCE_CUSTOM.rgb;
+}
+void fragment(){
+    ALBEDO = mix(COLOR.rgb, face, step(0.5, head)) * UV2.y;
+    ROUGHNESS = 0.9;
+    SPECULAR = 0.2;
+}"""
+const FLAG_SHADER := """
+shader_type spatial;
+render_mode cull_disabled;
+uniform vec3 first : source_color;
+uniform vec3 second : source_color;
+uniform float amplitude = 0.16;
+varying float fold;
+void vertex(){
+    // Travelling wave, pinned at the pole and growing towards the free edge.
+    float k = UV.x;
+    float at = TIME * 5.2 - k * 8.5 + UV.y * 1.3 + MODEL_MATRIX[3].x * 0.7;
+    float w = sin(at) + 0.45 * sin(at * 1.7 + 1.0);
+    VERTEX.z += w * amplitude * k;
+    VERTEX.y -= k * k * amplitude * 0.8;
+    float slope = (cos(at) + 0.76 * cos(at * 1.7 + 1.0)) * amplitude * 6.0 * k;
+    NORMAL = normalize(vec3(slope, 0.0, 1.0));
+    fold = w;
+}
+void fragment(){
+    ALBEDO = mix(first, second, step(0.34, UV.y) * step(UV.y, 0.67)) * (0.88 + 0.12 * fold * 0.6);
+    BACKLIGHT = ALBEDO * 0.45;
+    ROUGHNESS = 0.85;
+}"""
+const CONTACT_SHADER := """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, shadows_disabled, blend_mix, fog_disabled;
+uniform float floodlit = 0.0;
+uniform float strength = 0.5;
+void fragment(){
+    vec2 q = (UV - 0.5) * 2.0;
+    float core = pow(max(0.0, 1.0 - length(q) * 3.2), 1.3);
+    // Four pylons cast four faint crossed shadows.
+    vec2 d = abs(vec2(q.x * 0.80 + q.y * 0.60, -q.x * 0.60 + q.y * 0.80));
+    vec2 e = abs(vec2(q.x * 0.80 - q.y * 0.60, q.x * 0.60 + q.y * 0.80));
+    float arms = max(smoothstep(0.14, 0.02, d.y) * (1.0 - d.x), smoothstep(0.14, 0.02, e.x) * (1.0 - e.y));
+    ALBEDO = vec3(0.004, 0.012, 0.006);
+    ALPHA = clamp(core * strength + max(arms, 0.0) * 0.30 * floodlit, 0.0, 0.8);
+}"""
 
 func _ready() -> void:
 	build()
@@ -43,54 +152,31 @@ func build() -> void:
 	if _initialized:
 		return
 	_initialized = true
-	_unit_sphere = SphereMesh.new()
-	_unit_sphere.radius = 0.5
-	_unit_sphere.height = 1.0
-	_unit_sphere.radial_segments = 12
-	_unit_sphere.rings = 8
 	_unit_box = BoxMesh.new()
 	_unit_box.size = Vector3.ONE
-	_cap_mesh = CapsuleMesh.new()
-	_cap_mesh.radius = 0.5
-	_cap_mesh.height = 2.0
-	_cap_mesh.radial_segments = 10
-	_cap_mesh.rings = 4
 	_limb_mesh = CylinderMesh.new()
 	_limb_mesh.top_radius = 0.5
 	_limb_mesh.bottom_radius = 0.42
 	_limb_mesh.height = 1.0
 	_limb_mesh.radial_segments = 10
 	_limb_mesh.rings = 1
-	_boot_mesh = SphereMesh.new()
-	_boot_mesh.radius = 0.5
-	_boot_mesh.height = 1.0
-	_boot_mesh.radial_segments = 10
-	_boot_mesh.rings = 5
-	_shirt_mesh = _garment_mesh([
-		Vector3(0.18, 0.0, 0.12), 
-		Vector3(0.195, 0.17, 0.134),
-		Vector3(0.225, 0.37, 0.143),
-		Vector3(0.225, 0.45, 0.112),
-		Vector3(0.125, 0.5, 0.092),
-		Vector3(0.078, 0.518, 0.064)
-	])
-	_shorts_mesh = _garment_mesh([
-		Vector3(0.205, 0.0, 0.12), Vector3(0.218, 0.09, 0.139),
-		Vector3(0.206, 0.165, 0.13), Vector3(0.19, 0.19, 0.12)
-	])
 	_white = _mat(Color("#f6f5e8"), 0.86)
 	_dark = _mat(Color("#242a2b"), 0.9)
+	_lamp = _unlit(Color("#f5f8ed"))
 	_goal_metal = _mat(Color("#efefea"), 0.62)
-	_boots = _mat(Color("#172126"), 0.82)
-	for shade in ["#d5a27f", "#a76a49", "#70432e", "#e1b18d", "#ad7859", "#563424"]:
-		_skin.append(_mat(Color(shade), 0.91))
-	for shade in ["#27231f", "#101716", "#5d3c25", "#574631", "#30231e"]:
-		_hair.append(_mat(Color(shade), 0.88))
-	_make_team_mats()
-	_environment()
+	_old_team_colors = team_colors.duplicate()
+	atmosphere = Atmosphere.new()
+	add_child(atmosphere)
+	atmosphere.build()
 	_pitch()
 	_stadium()
 	_goals()
+	_merge_static()
+	_flag_poles()
+	_contact_shadows()
+	effects = MatchEffects.new()
+	add_child(effects)
+	effects.build()
 	for i in range(22):
 		_players.append(_build_player(i, 0 if i < 11 else 1))
 		_velocities.append(0.0)
@@ -103,25 +189,119 @@ func build() -> void:
 	_owner_ring.visible = false
 	camera = Camera3D.new()
 	camera.name = "BroadcastCamera"
-	camera.fov = 58.0
+	camera.fov = FOV
 	camera.near = 0.2
-	camera.far = 280.0
+	camera.far = 640.0
 	camera.position = Vector3(0, 9, 16)
 	add_child(camera)
 	camera.look_at(Vector3(0, 0.6, -10))
 	camera.current = true
+	set_ambience(atmosphere.preset)
+	set_quality(quality)
 
-func _make_team_mats() -> void:
-	_shirt.clear()
-	_shorts.clear()
-	_socks.clear()
-	_old_team_colors = team_colors.duplicate()
-	for i in range(2):
-		var color: Color = team_colors[i]
-		_shirt.append(_mat(color, 0.87))
-		_shorts.append(_mat(color.darkened(0.38), 0.91))
-		_socks.append(_mat(color.lightened(0.08), 0.89))
-	
+## 0 day, 1 sunset, 2 night, 3 rain.
+func set_ambience(index: int) -> void:
+	if not _initialized:
+		return
+	atmosphere.apply(index)
+	var p := atmosphere.current()
+	_grass.set_shader_parameter("wet", p.wet)
+	_contact.set_shader_parameter("floodlit", p.stars)
+	_asphalt.roughness = 0.35 if p.wet > 0.0 else 0.92
+	for model in _players:
+		model["material"].set_shader_parameter("wet", p.wet)
+
+## 0 low, 1 medium, 2 high.
+func set_quality(level: int) -> void:
+	quality = clampi(level, 0, 2)
+	if not _initialized:
+		return
+	atmosphere.set_quality(quality)
+	_contact.set_shader_parameter("strength", 0.75 if quality == 0 else 0.5)
+	var viewport := get_viewport()
+	if viewport:
+		viewport.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][quality]
+
+## Join the fixed scenery that shares a material into a single draw call.
+func _merge_static() -> void:
+	var groups := {}
+	for node in find_children("*", "MeshInstance3D", true, false):
+		var item := node as MeshInstance3D
+		if atmosphere.is_ancestor_of(item) or item is GoalNet or item.mesh is ImmediateMesh or item.material_override == _grass:
+			continue
+		var place := item.transform
+		var parent := item.get_parent()
+		while parent != self:
+			place = (parent as Node3D).transform * place
+			parent = parent.get_parent()
+		var key := "%d/%d" % [item.material_override.get_instance_id(), item.cast_shadow]
+		if not groups.has(key):
+			groups[key] = {"mat": item.material_override, "shadow": item.cast_shadow, "st": SurfaceTool.new()}
+			groups[key].st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		groups[key].st.append_from(item.mesh, 0, place)
+		item.queue_free()
+	for key in groups:
+		var merged := _instance(groups[key].st.commit(), groups[key].mat, Vector3.ZERO)
+		merged.cast_shadow = groups[key].shadow
+
+func _flag_poles() -> void:
+	# Corner flags plus team banners along the roofs, all waving in the shader.
+	for i in range(3):
+		var m := Atmosphere.material(FLAG_SHADER)
+		m.set_shader_parameter("amplitude", 0.05 if i == 2 else 0.24)
+		_flags.append(m)
+	_flags[2].set_shader_parameter("first", Color("#efba35"))
+	_flags[2].set_shader_parameter("second", Color("#d8482f"))
+	var small := _cloth_mesh(Vector2(0.42, 0.28), 6, 3)
+	var large := _cloth_mesh(Vector2(3.0, 1.8), 12, 4)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_instance(small, _flags[2], Vector3(sx * 34.0, 1.22, sz * 52.5)).rotation.y = 0.5
+	for team in range(2):
+		var sz := -1.0 if team == 1 else 1.0
+		for k in range(5):
+			var x := -32.0 + k * 16.0
+			var foot := Vector3(x, 11.2, sz * 78.5)
+			_tube(foot, foot + Vector3(0, 4.6, 0), 0.10, _goal_metal)
+			_instance(large, _flags[team], foot + Vector3(0, 2.7, 0))
+	_paint_flags()
+
+func _paint_flags() -> void:
+	for team in range(2):
+		_flags[team].set_shader_parameter("first", team_colors[team])
+		_flags[team].set_shader_parameter("second", Color("#f2f2ea"))
+
+func _cloth_mesh(size: Vector2, across: int, down: int) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for y in range(down + 1):
+		for x in range(across + 1):
+			var uv := Vector2(float(x) / across, float(y) / down)
+			st.set_uv(uv)
+			st.set_normal(Vector3.BACK)
+			st.add_vertex(Vector3(uv.x * size.x, (1.0 - uv.y) * size.y, 0))
+	for y in range(down):
+		for x in range(across):
+			var i := y * (across + 1) + x
+			for k in [i, i + 1, i + across + 1, i + 1, i + across + 2, i + across + 1]:
+				st.add_index(k)
+	return st.commit()
+
+func _contact_shadows() -> void:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(2.6, 2.6)
+	_contacts = MultiMesh.new()
+	_contacts.transform_format = MultiMesh.TRANSFORM_3D
+	_contacts.mesh = plane
+	_contacts.instance_count = 22
+	_contact = Atmosphere.material(CONTACT_SHADER)
+	var node := MultiMeshInstance3D.new()
+	node.multimesh = _contacts
+	node.material_override = _contact
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.custom_aabb = AABB(Vector3(-40, -1, -60), Vector3(80, 3, 120))
+	add_child(node)
+
 func _mat(col: Color, roughness := 0.9) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.albedo_color = col
@@ -140,26 +320,6 @@ func _shadow_mat(col: Color) -> StandardMaterial3D:
 	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	return m
 
-func _garment_mesh(rings: Array) -> ArrayMesh:
-	# Ring entries are (horizontal radius, height, sagittal radius).
-	var surface := SurfaceTool.new()
-	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var count := 18
-	for r in range(rings.size() - 1):
-		var a: Vector3 = rings[r]
-		var b: Vector3 = rings[r + 1]
-		for i in range(count):
-			var phi := float(i) * TAU / count
-			var psi := float(i + 1) * TAU / count
-			var p := Vector3(a.x*cos(phi), a.y, a.z*sin(phi))
-			var q := Vector3(a.x*cos(psi), a.y, a.z*sin(psi))
-			var s := Vector3(b.x*cos(phi), b.y, b.z*sin(phi))
-			var t := Vector3(b.x*cos(psi), b.y, b.z*sin(psi))
-			for v in [p, q, s, q, t, s]:
-				surface.add_vertex(v)
-	surface.generate_normals()
-	return surface.commit()
-
 func _instance(mesh: Mesh, mat: Material, pos: Vector3, parent: Node3D = self) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -173,11 +333,6 @@ func _box(pos: Vector3, size: Vector3, mat: Material, parent: Node3D = self) -> 
 	mi.scale = size
 	return mi
 
-func _ellipsoid(pos: Vector3, size: Vector3, mat: Material, parent: Node3D) -> MeshInstance3D:
-	var mi := _instance(_unit_sphere, mat, pos, parent)
-	mi.scale = size
-	return mi
-
 func _tube(a: Vector3, b: Vector3, diameter: float, mat: Material, parent: Node3D = self) -> MeshInstance3D:
 	var mi := _instance(_limb_mesh, mat, (a + b)*0.5, parent)
 	var diff := b - a
@@ -185,60 +340,24 @@ func _tube(a: Vector3, b: Vector3, diameter: float, mat: Material, parent: Node3
 	mi.quaternion = Quaternion(Vector3.UP, diff.normalized())
 	return mi
 
-func _environment() -> void:
-	var env := Environment.new()
-	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color("#5b9bd5")
-	sm.sky_horizon_color = Color("#c3d7e6")
-	sm.ground_bottom_color = Color("#62727b")
-	sm.ground_horizon_color = Color("#a5bcc9")
-	sky.sky_material = sm
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#d6e4f5")
-	env.ambient_light_energy = 0.70
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	var e := WorldEnvironment.new()
-	e.environment = env
-	add_child(e)
-	var sun := DirectionalLight3D.new()
-	sun.light_color = Color("#fff1d8")
-	sun.light_energy = 1.15
-	sun.rotation_degrees = Vector3(-57, 31, 0)
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 85.0
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	add_child(sun)
-
 func _pitch() -> void:
-	# World-space mowing bands and fine diffuse grass variation. No texture downloads.
-	var shader := Shader.new()
-	shader.code = """
-shader_type spatial;
-render_mode specular_schlick_ggx;
-varying vec3 p;
-float hash(vec2 n) { return fract(sin(dot(n, vec2(12.9898, 78.233))) * 43758.5453); }
-float noise(vec2 s) {
-    vec2 i = floor(s), f = fract(s); f = f*f*(3.0-2.0*f);
-    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
-}
-void vertex(){ p=(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz; }
-void fragment(){
-    float stripe = smoothstep(0.47, 0.53, fract((p.z + 52.5)/12.0));
-    vec3 turf = mix(vec3(0.115,0.305,0.082),vec3(0.155,0.366,0.103),stripe);
-    float grain = noise(p.xz*30.0) - 0.5;
-    float broad = noise(p.xz*0.62) - 0.5;
-    float detail = grain*0.064 + broad*0.024;
-    ALBEDO = turf + vec3(detail*0.8,detail,detail*0.42);
-    ROUGHNESS = 0.98;
-}"""
-	var grass := ShaderMaterial.new()
-	grass.shader = shader
-	_box(Vector3(0, -0.1, 0), Vector3(83, 0.2, 121), grass).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var concrete := _mat(Color("#78847e"))
-	_box(Vector3(0,-0.31,0),Vector3(175,0.4,201),concrete)
+	_grass = Atmosphere.material(GRASS_SHADER)
+	var height := Atmosphere.noise_image(256, 0.09, 5, 0.0)
+	var relief := height.duplicate() as Image
+	relief.convert(Image.FORMAT_RGBA8)
+	relief.bump_map_to_normal_map(7.0)
+	# Keep the slope in RG and the raw height in B: one fetch, two uses.
+	for y in range(256):
+		for x in range(256):
+			var c := relief.get_pixel(x, y)
+			c.b = height.get_pixel(x, y).r
+			relief.set_pixel(x, y, c)
+	relief.generate_mipmaps()
+	_grass.set_shader_parameter("blades", ImageTexture.create_from_image(relief))
+	_grass.set_shader_parameter("field", atmosphere.field)
+	_box(Vector3(0, -0.1, 0), Vector3(83, 0.2, 121), _grass).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_asphalt = _mat(Color("#3d4447"),0.92)
+	_box(Vector3(0,-0.31,0),Vector3(175,0.4,201),_asphalt)
 	var white := _mat(Color("#e4e7d7"))
 	# Boundary, midfield and areas.
 	_mark(Vector2(-34,-52.5),Vector2(34,-52.5),white)
@@ -262,8 +381,6 @@ void fragment(){
 			_instance(_arc_mesh(0.95,1.05,begin,begin+PI/2.0,20),white,Vector3(sx*34,0.014,sz*52.5))
 			var flag_base := Vector3(sx*34,0,sz*52.5)
 			_tube(flag_base,flag_base+Vector3(0,1.5,0),0.035,_goal_metal)
-			var flag := _box(flag_base+Vector3(-sx*0.16,1.37,0),Vector3(0.32,0.23,0.025),_mat(Color("#efba35")))
-			flag.rotation.y = 0.22
 
 func _mark(a: Vector2,b: Vector2,mat: Material,width := 0.12) -> void:
 	var diff := b-a
@@ -298,7 +415,7 @@ func _disk_mesh(radius: float, segments: int) -> ArrayMesh:
 	return _arc_mesh(0,radius,0,TAU,segments)
 
 func _goals() -> void:
-	var net := _shadow_mat(Color(0.92,0.95,0.96,0.63))
+	var net := Atmosphere.material(GoalNet.SHADER)
 	for sg in [-1.0,1.0]:
 		var s: float = sg
 		var z := s*HALF_LENGTH
@@ -317,35 +434,17 @@ func _goals() -> void:
 		var h := Vector3(3.66,2.44,top_rear)
 		for pair in [[a,e],[b,f],[e,f],[e,g],[f,h],[g,h],[c,g],[d,h]]:
 			_tube(pair[0],pair[1],0.04,_goal_metal)
-		var im := ImmediateMesh.new()
-		im.surface_begin(Mesh.PRIMITIVE_LINES,net)
-		for j in range(25):
-			var t := float(j)/24.0
-			_net_line(im,e.lerp(f,t),g.lerp(h,t))
-			_net_line(im,c.lerp(d,t),g.lerp(h,t))
-		for k in range(9):
-			var t := float(k)/8.0
-			_net_line(im,e.lerp(g,t),f.lerp(h,t))
-			_net_line(im,a.lerp(c,t),e.lerp(g,t))
-			_net_line(im,b.lerp(d,t),f.lerp(h,t))
-		for k in range(10):
-			var t := float(k)/9.0
-			_net_line(im,c.lerp(g,t),d.lerp(h,t))
-			_net_line(im,a.lerp(e,t),c.lerp(g,t))
-			_net_line(im,b.lerp(f,t),d.lerp(h,t))
-		im.surface_end()
-		_instance(im,net,Vector3.ZERO)
-
-func _net_line(mesh: ImmediateMesh,a: Vector3,b: Vector3) -> void:
-	mesh.surface_add_vertex(a)
-	mesh.surface_add_vertex(b)
+		var cloth := GoalNet.new()
+		cloth.setup(s,net)
+		add_child(cloth)
+		_nets.append(cloth)
 
 func _stadium() -> void:
-	var structure := _mat(Color("#65747c"))
-	var treads := _mat(Color("#a1a8ab"))
+	var structure := _mat(Color("#4d585e"))
+	var treads := _mat(Color("#7b8387"))
 	var blue := _mat(Color("#244b6e"))
 	var fascia := _mat(Color("#263b46"))
-	var steel := _mat(Color("#d1d7d8"))
+	var steel := _mat(Color("#9aa3a6"),0.55)
 	var board := _mat(Color("#07594e"))
 	var board_alt := _mat(Color("#193449"))
 	var crowd_material := _mat(Color.WHITE)
@@ -358,20 +457,9 @@ func _stadium() -> void:
 	]
 	var seat_mesh := BoxMesh.new()
 	seat_mesh.size = Vector3(0.50,0.30,0.46)
-	var torso_mesh := CapsuleMesh.new()
-	torso_mesh.radius = 0.19
-	torso_mesh.height = 0.52
-	torso_mesh.radial_segments = 5
-	torso_mesh.rings = 2
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.105
-	head_mesh.height = 0.21
-	head_mesh.radial_segments = 5
-	head_mesh.rings = 3
 	var person_trans: Array[Transform3D] = []
 	var person_colors: Array[Color] = []
-	var head_trans: Array[Transform3D] = []
-	var head_colors: Array[Color] = []
+	var person_faces: Array[Color] = []
 	var seat_trans: Array[Transform3D] = []
 	var seat_colors: Array[Color] = []
 	# Four independently constructed stands; rows step upward into a bowl.
@@ -408,8 +496,9 @@ func _stadium() -> void:
 				var person_basis := basis.scaled(Vector3(height,height,height))
 				person_trans.append(Transform3D(person_basis,t))
 				person_colors.append(crowd_palette[r.randi_range(0,crowd_palette.size()-1)])
-				head_trans.append(Transform3D(person_basis,t+Vector3(0,0.34*height,0)))
-				head_colors.append(Color(["#cdaa92","#a77552","#74513b","#dfbfa3","#4e3930"][r.randi_range(0,4)]))
+				var face := Color(["#cdaa92","#a77552","#74513b","#dfbfa3","#4e3930"][r.randi_range(0,4)]).srgb_to_linear()
+				face.a = r.randf()
+				person_faces.append(face)
 		var back := 14.0
 		_box(Vector3(0,8.0,back),Vector3(length,1.2,0.65),blue,stand_root)
 		_box(Vector3(0,10.0,back+0.4),Vector3(length,0.5,0.85),fascia,stand_root)
@@ -418,8 +507,10 @@ func _stadium() -> void:
 			var x := c-length*0.5
 			_box(Vector3(x,9.45,back),Vector3(0.18,3.2,0.32),steel,stand_root)
 	_multi(seat_mesh,crowd_material,seat_trans,seat_colors)
-	_multi(torso_mesh,crowd_material,person_trans,person_colors)
-	_multi(head_mesh,crowd_material,head_trans,head_colors)
+	_crowd = Atmosphere.material(CROWD_SHADER)
+	for i in range(person_colors.size()):
+		person_colors[i] = person_colors[i].srgb_to_linear().lerp(person_colors[i],0.45)
+	_multi(_spectator_mesh(),_crowd,person_trans,person_colors,person_faces)
 	# Perimeter signage (original graphic bars, no trademarks).
 	for sg in [-1.0,1.0]:
 		var s: float = sg
@@ -437,20 +528,44 @@ func _stadium() -> void:
 		for sx in [-1.0,1.0]:
 			_light_tower(Vector3(sx*62.5,0,s*81.0),steel)
 
-func _multi(mesh: Mesh, mat: Material, transforms: Array[Transform3D], colors: Array[Color]) -> void:
+func _multi(mesh: Mesh, mat: Material, transforms: Array[Transform3D], colors: Array[Color], custom: Array[Color] = []) -> void:
 	var multi := MultiMesh.new()
 	multi.transform_format = MultiMesh.TRANSFORM_3D
 	multi.use_colors = true
+	multi.use_custom_data = not custom.is_empty()
 	multi.mesh = mesh
 	multi.instance_count = transforms.size()
 	for i in range(transforms.size()):
 		multi.set_instance_transform(i,transforms[i])
 		multi.set_instance_color(i,colors[i])
+		if not custom.is_empty():
+			multi.set_instance_custom_data(i,custom[i])
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = multi
 	node.material_override = mat
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(node)
+
+## Seated fan in 40 triangles, a third of the former capsule and sphere.
+## UV2 = (is head, baked occlusion).
+func _spectator_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(0)
+	for part in [[[-0.26,0.13,0.45],[0.02,0.20,0.8],[0.20,0.17,1.0],[0.26,0.05,1.0]],[[0.23,0.05,0.7],[0.31,0.10,1.0],[0.40,0.095,1.0],[0.46,0.01,1.0]]]:
+		var is_head := 1.0 if part[0][0] > 0.0 else 0.0
+		for k in range(3):
+			for s in range(5):
+				var corners := []
+				for c in [[k,s],[k,s+1],[k+1,s],[k+1,s+1]]:
+					var ring: Array = part[c[0]]
+					var a: float = TAU*c[1]/5.0
+					corners.append([Vector3(cos(a)*ring[1],ring[0],sin(a)*ring[1]*(1.0 if is_head > 0.0 else 0.75)),ring[2]])
+				for v in [0,1,2,1,3,2]:
+					st.set_uv2(Vector2(is_head,corners[v][1]))
+					st.add_vertex(corners[v][0])
+	st.generate_normals()
+	return st.commit()
 
 func _light_tower(pos: Vector3, mat: Material) -> void:
 	var p := Node3D.new()
@@ -459,30 +574,32 @@ func _light_tower(pos: Vector3, mat: Material) -> void:
 	p.rotation.y = atan2(pos.x,pos.z)
 	_box(Vector3(0,9,0),Vector3(0.42,18,0.42),mat,p)
 	_box(Vector3(0,19,0),Vector3(4.2,2.4,0.48),_dark,p)
-	var lamp := _unlit(Color("#f5f8ed"))
 	for x in range(6):
 		for y in range(3):
-			_box(Vector3(-1.65+x*0.66,18.3+y*0.7,-0.26),Vector3(0.5,0.53,0.06),lamp,p)
+			_box(Vector3(-1.65+x*0.66,18.3+y*0.7,-0.26),Vector3(0.5,0.53,0.06),_lamp,p)
 
 func _build_player(index: int, team: int) -> Dictionary:
 	var root := Node3D.new()
 	root.name = "Player%d"%index
 	add_child(root)
-	var body := Node3D.new()
-	root.add_child(body)
-	var skin := _skin[(index*5+int(index/3.0))%_skin.size()]
-	var hair := _hair[(index*3+1)%_hair.size()]
-	var shirt := _shirt[team]
-	var shorts := _shorts[team]
-	var socks := _socks[team]
-	var torso := _instance(_shirt_mesh,shirt,Vector3(0,0.98,0),body)
-	_instance(_shorts_mesh,shorts,Vector3(0,0.80,0),body)
-	_ellipsoid(Vector3(0,1.52,0),Vector3(0.132,0.13,0.126),skin,body)
-	_ellipsoid(Vector3(0,1.67,-0.012),Vector3(0.205,0.252,0.22),skin,body)
-	_ellipsoid(Vector3(0,1.745,0.004),Vector3(0.21,0.145,0.225),hair,body)
-	_ellipsoid(Vector3(0,1.665,-0.12),Vector3(0.049,0.056,0.05),skin,body)
-	# Kit collar and back number.
-	_ellipsoid(Vector3(0,1.488,0),Vector3(0.188,0.04,0.15),_white,body)
+	# Slight height differences keep the squad from looking cloned.
+	root.scale = Vector3.ONE*(0.965+0.016*float((index*7)%6))
+	var skeleton := PlayerModel.create_skeleton()
+	root.add_child(skeleton)
+	var material := ShaderMaterial.new()
+	material.shader = PlayerModel.shader()
+	material.set_shader_parameter("skin",Color(SKINS[(index*5+int(index/3.0))%SKINS.size()]))
+	material.set_shader_parameter("hair",Color(HAIRS[(index*3+1)%HAIRS.size()]))
+	material.set_shader_parameter("folds",_grass.get_shader_parameter("blades"))
+	var body := MeshInstance3D.new()
+	body.mesh = PlayerModel.mesh()
+	body.material_override = material
+	skeleton.add_child(body)
+	body.skin = skeleton.create_skin_from_rest_transforms()
+	body.skeleton = NodePath("..")
+	var back := BoneAttachment3D.new()
+	skeleton.add_child(back)
+	back.bone_name = "SPINE"
 	var label := Label3D.new()
 	label.text = str(index%11+1)
 	label.font_size = 96
@@ -490,48 +607,49 @@ func _build_player(index: int, team: int) -> Dictionary:
 	label.outline_size = 5
 	label.modulate = Color("#f7f8ee")
 	label.outline_modulate = Color(0,0,0,0.38)
-	label.position = Vector3(0,1.27,0.146)
+	label.position = Vector3(0,0.20,0.131)
 	label.no_depth_test = false
-	body.add_child(label)
-	var upper: Array[Node3D] = []
-	var lower: Array[Node3D] = []
-	var arms: Array[Node3D] = []
-	var elbows: Array[Node3D] = []
-	var shirt_pieces: Array[MeshInstance3D] = [torso]
-	var sock_pieces: Array[MeshInstance3D] = []
-	var short_pieces: Array[MeshInstance3D] = []
-	short_pieces.append(body.get_child(1) as MeshInstance3D)
-	for side in [-1.0,1.0]:
-		var sg: float = side
-		var hip := Node3D.new()
-		hip.position = Vector3(sg*0.105,0.90,0)
-		body.add_child(hip)
-		upper.append(hip)
-		short_pieces.append(_ellipsoid(Vector3(0,-0.10,0),Vector3(0.22,0.34,0.23),shorts,hip))
-		_ellipsoid(Vector3(0,-0.26,0),Vector3(0.16,0.18,0.165),skin,hip)
-		var knee := Node3D.new()
-		knee.position = Vector3(0,-0.39,0)
-		hip.add_child(knee)
-		lower.append(knee)
-		sock_pieces.append(_ellipsoid(Vector3(0,-0.14,0.007),Vector3(0.146,0.34,0.161),socks,knee))
-		_ellipsoid(Vector3(0,-0.365,-0.055),Vector3(0.145,0.13,0.30),_boots,knee)
-		var shoulder := Node3D.new()
-		shoulder.position = Vector3(sg*0.22,1.40,0)
-		body.add_child(shoulder)
-		arms.append(shoulder)
-		shirt_pieces.append(_ellipsoid(Vector3(sg*0.035,-0.07,0),Vector3(0.19,0.23,0.19),shirt,shoulder))
-		_ellipsoid(Vector3(sg*0.062,-0.19,0),Vector3(0.104,0.18,0.114),skin,shoulder)
-		var elbow := Node3D.new()
-		elbow.position = Vector3(sg*0.065,-0.27,0)
-		shoulder.add_child(elbow)
-		elbows.append(elbow)
-		_ellipsoid(Vector3(0,-0.117,0),Vector3(0.105,0.265,0.105),skin,elbow)
-	# Fake soft contact shadow stays under the model in mobile low-shadow settings.
-	var contact := _instance(_disk_mesh(0.38,24),_shadow_mat(Color(0.005,0.025,0.012,0.24)),Vector3(0,0.022,0),root)
-	contact.scale = Vector3(0.82,1,1.3)
-	return {"root":root,"body":body,"upper":upper,"lower":lower,"arms":arms,"elbows":elbows,
-		"shirt_pieces":shirt_pieces,"sock_pieces":sock_pieces,"short_pieces":short_pieces,"label":label,
-		"last":Vector2.ZERO,"gait":float(index)*0.7,"team":team,"index":index,"first":true}
+	label.visibility_range_end = 48.0
+	back.add_child(label)
+	var model := {"root":root,"skeleton":skeleton,"material":material,"label":label,
+		"last":Vector2.ZERO,"gait":float(index)*0.7,"team":team,"index":index,"first":true,
+		"action":"","action_time":0.0,"action_length":1.0,"action_side":1.0}
+	_dress(model)
+	return model
+
+func _dress(model: Dictionary) -> void:
+	var team: int = model["team"]
+	var material: ShaderMaterial = model["material"]
+	var shirt := team_colors[team]
+	var shorts := shirt.darkened(0.38)
+	if model["index"]%11 == 0:
+		# Goalkeepers wear their own colour, as the laws require.
+		shirt = Color("#d7dd3c") if team == 0 else Color("#2b2f38")
+		shorts = Color("#20252b")
+	material.set_shader_parameter("shirt",shirt)
+	material.set_shader_parameter("shorts",shorts)
+	material.set_shader_parameter("socks",shirt.lightened(0.08))
+	material.set_shader_parameter("hoops",0.0 if team == 0 or model["index"]%11 == 0 else 1.0)
+
+func _act(model: Dictionary, action: String, length: float, side := 1.0) -> void:
+	model["action"] = action
+	model["action_time"] = 0.0
+	model["action_length"] = length
+	model["action_side"] = side
+
+func _pose_model(model: Dictionary, delta: float, stride: float) -> void:
+	var action: String = model["action"]
+	var t := 0.0
+	if action != "":
+		model["action_time"] += delta
+		t = model["action_time"]/model["action_length"]
+		if t >= 1.0:
+			if action in ["throw_ready","celebrate"]:
+				t = fmod(t,1.0)
+			else:
+				action = ""
+				model["action"] = ""
+	PlayerModel.pose(model["skeleton"],model["gait"],stride,action,t,model["action_side"])
 
 func _build_ball() -> void:
 	# Original geometric pentagon markings on a spherical ball.
@@ -577,20 +695,21 @@ func set_team_colors(colors: Array[Color]) -> void:
 func _resolve_team_colors() -> void:
 	if _old_team_colors == team_colors:
 		return
-	_make_team_mats()
+	_old_team_colors = team_colors.duplicate()
 	for model in _players:
-		var team: int = model["team"]
-		for piece in model["shirt_pieces"]:
-			piece.material_override = _shirt[team]
-		for piece in model["short_pieces"]:
-			piece.material_override = _shorts[team]
-		for piece in model["sock_pieces"]:
-			piece.material_override = _socks[team]
+		_dress(model)
+	_paint_flags()
 
 func sync(match_data, delta: float) -> void:
 	if not _initialized:
 		build()
 	_resolve_team_colors()
+	if _goal_time >= 0.0:
+		_play_goal(delta)
+		return
+	_excitement = move_toward(_excitement,0.0,delta*0.4)
+	_crowd.set_shader_parameter("excitement",_excitement)
+	_detect_actions(match_data)
 	var players_data: Array = match_data.players
 	for i in range(mini(players_data.size(),_players.size())):
 		var source: Dictionary = players_data[i]
@@ -601,12 +720,7 @@ func sync(match_data, delta: float) -> void:
 		var root: Node3D = model["root"]
 		if model["team"] != team:
 			model["team"] = team
-			for piece in model["shirt_pieces"]:
-				piece.material_override = _shirt[team]
-			for piece in model["short_pieces"]:
-				piece.material_override = _shorts[team]
-			for piece in model["sock_pieces"]:
-				piece.material_override = _socks[team]
+			_dress(model)
 		var change: Vector2 = p-model["last"]
 		var speed := change.length()/maxf(delta,0.001)
 		if model["first"] or change.length()>15:
@@ -623,23 +737,9 @@ func sync(match_data, delta: float) -> void:
 			label.text = number_text
 		_velocities[i] = lerpf(_velocities[i],clampf(speed,0,9),clampf(delta*10,0,1))
 		var stride := clampf(_velocities[i]/4.5,0,1)
-		model["gait"] = float(model["gait"])+delta*(2.5+_velocities[i]*1.45)
-		var gait: float = model["gait"]
-		var body: Node3D = model["body"]
-		body.position.y = 0.008+absf(sin(gait*2))*0.024*stride
-		body.rotation.x = -0.09*stride
-		for j in range(2):
-			var offset := j*PI
-			var wave := sin(gait+offset)
-			var upper: Node3D = model["upper"][j]
-			var lower: Node3D = model["lower"][j]
-			var arm: Node3D = model["arms"][j]
-			var elbow: Node3D = model["elbows"][j]
-			upper.rotation.x = 0.07 + wave*stride*0.73
-			lower.rotation.x = -0.06-maxf(0,-wave)*stride*1.05
-			arm.rotation.x = -wave*stride*0.65
-			arm.rotation.z = (1 if j==1 else -1)*(-0.055-0.07*stride)
-			elbow.rotation.x = 0.14+0.45*stride+maxf(0,wave)*stride*0.3
+		model["gait"] = float(model["gait"])+delta*(1.6+_velocities[i]*1.52)
+		_pose_model(model,delta,stride)
+		_contacts.set_instance_transform(i,Transform3D(Basis.IDENTITY,Vector3(p.x,0.024,p.y)))
 		model["last"] = p
 	# Roll and spin are visual only. Simulation supplies ground coordinates and vertical lift.
 	var ball_pos: Vector2 = match_data.ball_pos
@@ -649,6 +749,7 @@ func sync(match_data, delta: float) -> void:
 		var axis := Vector3(movement.y,0,-movement.x).normalized()
 		_ball.rotate(axis,movement.length()/0.11)
 	_ball.position = Vector3(ball_pos.x,0.115+ball_height,ball_pos.y)
+	effects.trail(_ball.position,match_data.ball_velocity.length() if match_data.owner < 0 else 0.0,camera)
 	_ball_shadow.position = Vector3(ball_pos.x,0.037,ball_pos.y)
 	_ball_shadow.scale = Vector3.ONE*(1.0+minf(1.0,ball_height*0.12))
 	_last_ball = ball_pos
@@ -660,6 +761,107 @@ func sync(match_data, delta: float) -> void:
 		var p: Vector2 = players_data[owner].get("pos",ball_pos)
 		_owner_ring.position = Vector3(p.x,0.034,p.y)
 	_camera_sync(match_data,delta,controlled)
+	atmosphere.follow(camera)
+
+## Turn simulation events into gestures. Purely visual: no rule reads them.
+func _detect_actions(match_data) -> void:
+	var owner: int = match_data.owner
+	for i in range(_players.size()):
+		if _players[i]["action"] == "throw_ready" and (match_data.phase != "throw_in" or i != owner):
+			_act(_players[i],"throw",PlayerModel.THROW_TIME)
+	if match_data.phase == "throw_in" and owner >= 0:
+		if _players[owner]["action"] != "throw_ready":
+			_act(_players[owner],"throw_ready",1.0)
+	elif _last_owner >= 0 and owner < 0 and match_data.phase == "playing":
+		if _players[_last_owner]["action"] == "":
+			_act(_players[_last_owner],"kick",PlayerModel.KICK_TIME)
+			var v: Vector2 = match_data.ball_velocity
+			effects.kick(Vector3(match_data.ball_pos.x,0.04,match_data.ball_pos.y),Vector3(v.x,0,v.y).normalized())
+	_last_owner = owner
+	if owner >= 0 or match_data.ball_velocity.length() < 13.0:
+		return
+	for i in [0,11]:
+		var model: Dictionary = _players[i]
+		if model["action"] != "":
+			continue
+		var keeper: Vector2 = match_data.players[i].pos
+		var v: Vector2 = match_data.ball_velocity
+		var gap: float = keeper.y-match_data.ball_pos.y
+		if absf(keeper.y) < 45.0 or absf(gap) > 9.0 or gap*v.y <= 0.0:
+			continue
+		# Where the ball will cross the keeper's own line.
+		var reach: float = match_data.ball_pos.x+v.x*(gap/v.y)-keeper.x
+		if absf(reach) > 0.5 and absf(reach) < 4.5:
+			var right: float = cos(model["root"].rotation.y)
+			_act(model,"dive",PlayerModel.DIVE_TIME,signf(reach*right))
+
+## Freeze play for the visual aftermath of a goal. The score already counted.
+func start_goal(info: Dictionary) -> void:
+	_goal_time = 0.0
+	_goal_team = info.team
+	_goal_scorer = info.scorer
+	_goal_side = signf(info.pos.y)
+	_goal_ball = Vector3(info.pos.x,0.115+info.height,info.pos.y)
+	_goal_velocity = Vector3(info.velocity.x,info.vertical,info.velocity.y)
+	_owner_ring.visible = false
+	effects.celebrate(_goal_side,team_colors[_goal_team])
+	for i in range(_players.size()):
+		if _players[i]["team"] == _goal_team:
+			_act(_players[i],"celebrate",2.4)
+
+func goal_playing() -> bool:
+	return _goal_time >= 0.0
+
+func end_goal() -> void:
+	if _goal_time < 0.0:
+		return
+	_goal_time = -1.0
+	_excitement = 0.6
+	_last_owner = -1
+	_camera_initialized = false
+	camera.fov = FOV
+	effects.clear_trail()
+	for net in _nets:
+		net.reset()
+	for model in _players:
+		model["first"] = true
+		model["action"] = ""
+
+func _play_goal(delta: float) -> void:
+	_goal_time += delta
+	_excitement = move_toward(_excitement,1.0,delta*4.0)
+	_crowd.set_shader_parameter("excitement",_excitement)
+	var net := _nets[0 if _goal_side < 0.0 else 1]
+	var hold := net.step(delta,_goal_ball,_goal_velocity)
+	# The cloth absorbs the shot; gravity then drops the ball inside the goal.
+	_goal_velocity.y -= 9.81*delta
+	if hold > 0.0:
+		_goal_velocity *= exp(-delta*13.0*hold)
+	_goal_ball += _goal_velocity*delta
+	var depth := (_goal_ball.z*_goal_side)-HALF_LENGTH
+	if depth > 2.75:
+		_goal_ball.z = _goal_side*(HALF_LENGTH+2.75)
+		_goal_velocity.z *= -0.15
+	_goal_ball.x = clampf(_goal_ball.x,-3.5,3.5)
+	if _goal_ball.y < 0.115:
+		_goal_ball.y = 0.115
+		_goal_velocity = Vector3(_goal_velocity.x*0.8,absf(_goal_velocity.y)*0.35,_goal_velocity.z*0.8)
+	_ball.position = _goal_ball
+	_ball.rotate(Vector3.RIGHT,_goal_velocity.z*delta/0.11*0.4)
+	_ball_shadow.position = Vector3(_goal_ball.x,0.037,_goal_ball.z)
+	effects.clear_trail()
+	for i in range(_players.size()):
+		_velocities[i] = move_toward(_velocities[i],0.0,delta*12.0)
+		_players[i]["gait"] += delta*(1.6+_velocities[i]*1.52)
+		_pose_model(_players[i],delta,clampf(_velocities[i]/4.5,0,1))
+	# Long lens from the touchline: compresses goal, net and crowd together.
+	var side := -1.0 if _goal_ball.x > 0.0 else 1.0
+	var from := Vector3(side*15.0,3.4,_goal_side*(HALF_LENGTH-17.0))
+	var to := Vector3(0,1.5,_goal_side*(HALF_LENGTH+1.0))
+	camera.position = from+Vector3(-side*_goal_time*0.7,0,0)
+	camera.fov = lerpf(31.0,25.0,smoothstep(0.0,2.6,_goal_time))
+	camera.look_at(to)
+	atmosphere.follow(camera)
 
 func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 	# Camera always sits behind the play, so a screen gesture reads as a shot

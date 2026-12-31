@@ -105,6 +105,31 @@ func _run() -> void:
 	var again:=_button(game,"Jugar de nuevo")
 	if again: again.pressed.emit()
 	check(game.match_data.score==[0,0] and game.match_data.half==1 and game.menu_mode=="","play again clears match")
+	# A goal pauses play for its celebration, ignores gestures, then restarts.
+	var live=game.match_data
+	for i in range(11,22): live.players[i].pos=Vector2(-25+i,-20)
+	live.restart("free_kick",0,Vector2(1.5,-47))
+	live.strike(Vector2(1.5,-56),0.0,0.05,1.0)
+	for i in range(240):
+		if game.goal_time>0.0: break
+		await process_frame
+	check(game.goal_time>0.0 and live.score==[1,0] and game.world.goal_playing(),"goal starts celebration once")
+	var frozen:float=live.clock
+	await process_frame
+	game._begin_stroke(Vector2(600,400)) if game._can_aim() else null
+	check(live.clock==frozen and not game.drawing,"simulation and gestures wait during celebration")
+	game.goal_time=0.001
+	await process_frame
+	await process_frame
+	check(not game.world.goal_playing() and live.phase=="kickoff" and live.restart_team==1,"kick-off follows celebration")
+	game._show_menu("pause")
+	var graphics:=_button(game,"Gráficos: Medio")
+	if graphics: graphics.pressed.emit()
+	check(graphics!=null and game.quality==2 and not game.auto_quality,"graphics level can be chosen")
+	game._exit_game()
+	var weather:=_button(game,"Clima: Día")
+	if weather: weather.pressed.emit()
+	check(weather!=null and game.world.atmosphere.preset==1,"ambience can be chosen")
 	game.queue_free()
 	await process_frame
 	print("Integration: %d/%d passed" % [count-failed,count])

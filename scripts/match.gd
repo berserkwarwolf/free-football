@@ -7,6 +7,8 @@ class_name FootballMatch
 signal changed
 signal event_message(text: String)
 signal finished
+## Emitted when the line is crossed, before players return to formation.
+signal goal_scored(info: Dictionary)
 
 const PITCH_HALF_WIDTH := 34.0
 const PITCH_HALF_LENGTH := 52.5
@@ -472,6 +474,8 @@ func _step_possession(dt: float) -> void:
 
 func _goal(scoring_team: int) -> void:
 	score[scoring_team] += 1
+	goal_scored.emit({"team": scoring_team, "scorer": last_touch_player, "pos": ball_pos, "height": ball_height,
+		"velocity": ball_velocity, "vertical": ball_vertical_velocity})
 	_reset_formation(1 - scoring_team)
 	restart("kickoff", 1 - scoring_team, Vector2.ZERO)
 	_announce("¡Gol!  %d – %d" % [score[0], score[1]])

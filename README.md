@@ -8,6 +8,8 @@ Juego original de fútbol 3D para Android. Partidos libres contra la IA, sin des
 - Los 22 jugadores se mueven y defienden por sí mismos.
 - Cuando tu equipo tiene la pelota, aparece **TU JUGADA** y se ralentiza el tiempo. Tocá un destino o dibujá con el dedo la trayectoria de un pase o remate. Soltá para ejecutar. Un trazo curvo aplica efecto; alterná entre **Raso** y **Elevado**.
 - El partido sigue con dos tiempos de 45 minutos simulados, marcador, goles, laterales, córners, saques de arco, tiros libres, penales y fuera de juego simplificado.
+- Elegí el clima (**Día, Atardecer, Noche o Lluvia**) en el menú y la calidad gráfica (**Bajo, Medio, Alto**) en la pausa. Si el teléfono no llega a unos 40 cuadros por segundo, la calidad baja sola.
+- Los goles tienen festejo, con la red en movimiento; un toque lo saltea.
 - La cámara sigue al jugador o la pelota desde una perspectiva elevada detrás de la jugada. Incluye minimapa y menú de pausa.
 
 ## Instalación
@@ -27,10 +29,16 @@ GODOT=godot bash ci/run-tests.sh
 | Componente | Archivo |
 |---|---|
 | Simulación, IA y reglas | `scripts/match.gd` |
-| Estadio, jugadores, animación y cámara | `scripts/world.gd` |
+| Estadio, césped, tribunas y cámara | `scripts/world.gd` |
+| Modelo del jugador, esqueleto y animaciones | `scripts/player_model.gd` |
+| Cielo, montañas, luz, niebla y lluvia | `scripts/atmosphere.gd` |
+| Red de los arcos (tela Verlet) | `scripts/goal_net.gd` |
+| Partículas y estela de la pelota | `scripts/match_effects.gd` |
 | Controles táctiles y HUD | `scripts/main.gd`, `scripts/gesture_overlay.gd` |
 | Sonidos originales sintetizados | `scripts/match_sounds.gd` |
 | Exportación, pruebas y publicación | `.github/workflows/android.yml`, `ci/` |
+
+Qué técnicas gráficas se usan, cuáles se descartaron y por qué: [GRAFICOS.md](docs/GRAFICOS.md).
 
 ## Alcance de la versión 0.1
 

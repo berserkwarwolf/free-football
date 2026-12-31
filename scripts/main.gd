@@ -49,17 +49,29 @@ var notice_time := 0.0
 var prev_phase := ""
 var previous_score := ""
 var home := true
+const GOAL_SECONDS := 2.8
+const QUALITY_NAMES := ["Bajo","Medio","Alto"]
+const SETTINGS_FILE := "user://ajustes.cfg"
+var ambience := 0
+var quality := 1
+var auto_quality := true
+var goal_time := 0.0
+var slow_time := 0.0
 
 func _ready() -> void:
+	_load_settings()
 	match_data = FootballMatch.new()
 	match_data.reset()
 	world = FootballWorld.new()
 	var colors: Array[Color] = [TEAMS[scheme][0],TEAMS[scheme][1]]
 	world.team_colors = colors
+	world.quality = quality
 	add_child(world)
+	world.set_ambience(ambience)
 	sfx = MatchSounds.new()
 	add_child(sfx)
 	match_data.event_message.connect(_on_event)
+	match_data.goal_scored.connect(_on_goal)
 	_create_ui()
 	_show_menu("home")
 	world.sync(match_data,0.016)
@@ -72,9 +84,16 @@ func _menu_frame_ready() -> void:
 func _process(delta: float) -> void:
 	if world == null or match_data == null:
 		return
-	if not home and menu_mode == "":
+	if goal_time > 0.0 and menu_mode == "":
+		goal_time -= delta
+		if goal_time <= 0.0:
+			world.end_goal()
+	elif not home and menu_mode == "":
 		match_data.tick(minf(delta,0.045))
-	world.sync(match_data,delta)
+		_watch_speed(delta)
+	# Pausing also freezes a goal celebration.
+	if not (world.goal_playing() and menu_mode != ""):
+		world.sync(match_data,delta)
 	if not home:
 		_update_hud(delta)
 		if menu_mode == "" and match_data.phase == "halftime":
@@ -91,19 +110,76 @@ func _process(delta: float) -> void:
 		overlay.radar_players = match_data.players
 		overlay.radar_ball = match_data.ball_pos
 		var ball3 := Vector3(match_data.ball_pos.x,0.25+match_data.ball_height,match_data.ball_pos.y)
-		overlay.show_cursor = match_data.can_aim() and not world.camera.is_position_behind(ball3) and not drawing
+		overlay.show_cursor = _can_aim() and not world.camera.is_position_behind(ball3) and not drawing
 		if overlay.show_cursor:
 			overlay.cursor = world.camera.unproject_position(ball3)
 	overlay.queue_redraw()
+
+func _can_aim() -> bool:
+	return goal_time <= 0.0 and match_data.can_aim()
+
+func _on_goal(info: Dictionary) -> void:
+	# Tests drive the simulation directly; the pause exists only in the live game.
+	_cancel_stroke()
+	goal_time = GOAL_SECONDS
+	world.start_goal(info)
+
+func _finish_goal() -> void:
+	goal_time = 0.0
+	world.end_goal()
+
+## Drop one graphics level if the device cannot hold about 40 frames per second.
+func _watch_speed(delta: float) -> void:
+	if not auto_quality or quality == 0:
+		return
+	slow_time = maxf(0.0,slow_time+(delta if delta > 0.026 else -delta*1.5))
+	if slow_time > 4.0:
+		slow_time = 0.0
+		quality -= 1
+		world.set_quality(quality)
+		notice.text = "Gráficos: "+QUALITY_NAMES[quality]
+		notice_time = 2.0
+
+func _load_settings() -> void:
+	var file := ConfigFile.new()
+	if DisplayServer.get_name() == "headless" or file.load(SETTINGS_FILE) != OK:
+		return
+	ambience = clampi(int(file.get_value("graficos","ambiente",0)),0,Atmosphere.NAMES.size()-1)
+	quality = clampi(int(file.get_value("graficos","calidad",1)),0,2)
+	auto_quality = bool(file.get_value("graficos","automatico",true))
+
+func _save_settings() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var file := ConfigFile.new()
+	file.set_value("graficos","ambiente",ambience)
+	file.set_value("graficos","calidad",quality)
+	file.set_value("graficos","automatico",auto_quality)
+	file.save(SETTINGS_FILE)
+
+func _next_ambience() -> void:
+	_store_names()
+	ambience = (ambience+1)%Atmosphere.NAMES.size()
+	world.set_ambience(ambience)
+	_save_settings()
+	_show_menu("home")
+
+func _next_quality() -> void:
+	# An explicit choice wins over the automatic adjustment.
+	quality = (quality+1)%QUALITY_NAMES.size()
+	auto_quality = false
+	world.set_quality(quality)
+	_save_settings()
+	_show_menu("pause")
 
 func _update_hud(delta: float) -> void:
 	var t := int(match_data.clock)
 	time_label.text = "%02d:%02d" % [t/60,t%60]
 	score_label.text = "%s   %d : %d   %s" % [team_names[0],match_data.score[0],match_data.score[1],team_names[1]]
 	var phase: String = match_data.phase
-	phase_label.text = PHASE_NAMES.get(phase,"")
+	phase_label.text = "Gol" if goal_time > 0.0 else PHASE_NAMES.get(phase,"")
 	phase_label.visible = phase_label.text != ""
-	if match_data.can_aim():
+	if _can_aim():
 		possession_label.text = "TU JUGADA  •  TIEMPO LENTO"
 		possession_label.modulate = MINT
 		help_label.text = "Tocá un compañero o arrastrá hacia el destino. Curvá el trazo para dar efecto."
@@ -115,10 +191,10 @@ func _update_hud(delta: float) -> void:
 		notice_time -= delta
 		if notice_time <= 0.0:
 			notice.text = ""
-	loft_button.disabled = not match_data.can_aim()
-	if not match_data.can_aim() and drawing:
+	loft_button.disabled = not _can_aim()
+	if not _can_aim() and drawing:
 		_cancel_stroke()
-	if phase != prev_phase:
+	if phase != prev_phase and goal_time <= 0.0:
 		if phase not in ["playing",""] and sound_on:
 			sfx.play_effect("whistle")
 		prev_phase = phase
@@ -191,7 +267,7 @@ func _create_ui() -> void:
 	footer.add_theme_stylebox_override("panel",_style(Color(0.02,0.10,0.12,0.86),Color("#355855"),12,1,12))
 	footer.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	buttons.add_child(footer)
-	_pin(footer,0.0,1.0,Vector4(16,-87,460,-14))
+	_pin(footer,0.0,1.0,Vector4(16,-112,460,-14))
 	var foot := VBoxContainer.new()
 	foot.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	footer.add_child(foot)
@@ -288,8 +364,14 @@ func _show_menu(mode: String) -> void:
 			row.add_child(entry)
 			team_inputs.append(entry)
 			menu_content.add_child(row)
-		var palette:=_button(_scheme_label(),_next_scheme)
-		menu_content.add_child(palette)
+		var look:=HBoxContainer.new()
+		look.add_theme_constant_override("separation",10)
+		for choice in [[_scheme_label(),_next_scheme],["Clima: "+Atmosphere.NAMES[ambience],_next_ambience]]:
+			var option:=_button(choice[0],choice[1])
+			option.add_theme_font_size_override("font_size",16)
+			option.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+			look.add_child(option)
+		menu_content.add_child(look)
 		menu_content.add_child(_button("Jugar partido",_start_game,Vector2(0,58)))
 		menu_content.add_child(_button("Cómo jugar",func(): _store_names(); _show_menu("guide")))
 	elif mode=="guide":
@@ -304,6 +386,7 @@ func _show_menu(mode: String) -> void:
 		_menu_heading("Partido en pausa","%s  %d : %d  %s" % [team_names[0],match_data.score[0],match_data.score[1],team_names[1]])
 		menu_content.add_child(_button("Continuar",_resume_game))
 		menu_content.add_child(_button("Sonido: "+("activado" if sound_on else "silenciado"),func(): sound_on=not sound_on; _show_menu("pause")))
+		menu_content.add_child(_button("Gráficos: "+QUALITY_NAMES[quality],_next_quality))
 		menu_content.add_child(_button("Reiniciar partido",_start_game))
 		menu_content.add_child(_button("Salir al menú",_exit_game))
 	elif mode=="halftime":
@@ -340,6 +423,7 @@ func _start_game() -> void:
 	if menu_mode=="home":
 		_store_names()
 	team_inputs.clear()
+	_finish_goal()
 	match_data.reset()
 	home=false
 	played=true
@@ -364,6 +448,7 @@ func _pause() -> void:
 
 func _exit_game() -> void:
 	home=true
+	_finish_goal()
 	match_data.reset()
 	_show_menu("home")
 
@@ -377,6 +462,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			_resume_game()
 		elif menu_mode=="":
 			_pause()
+		return
+	if goal_time > 0.0 and menu_mode == "":
+		# A tap skips the celebration once the ball has settled in the net.
+		if goal_time < GOAL_SECONDS-1.0 and ((event is InputEventScreenTouch and event.pressed) or (event is InputEventMouseButton and event.pressed)):
+			_finish_goal()
+			get_viewport().set_input_as_handled()
 		return
 	if home or menu_mode!="" or not match_data.can_aim():
 		return

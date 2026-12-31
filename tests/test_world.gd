@@ -6,6 +6,7 @@ class FakeMatch:
 	var players: Array = []
 	var ball_pos := Vector2.ZERO
 	var ball_height := 0.0
+	var ball_velocity := Vector2.ZERO
 	var owner := 0
 	var user_team := 0
 	var sign_dir := -1.0
@@ -38,7 +39,7 @@ func _initialize() -> void:
 	assert(w._players[0]["root"].position.distance_to(Vector3(m.ball_pos.x,0,m.ball_pos.y))<0.001)
 	w.set_team_colors([Color.RED,Color.PURPLE])
 	assert(w.team_colors[0] == Color.RED)
-	assert(w._players[0]["shirt_pieces"][0].material_override.albedo_color == Color.RED)
+	assert(w._players[1]["material"].get_shader_parameter("shirt") == Color.RED)
 	# Opposite attack direction after halftime, ownership indication disappears during a free ball.
 	m.sign_dir=1.0
 	m.owner=-1
@@ -80,10 +81,41 @@ func _initialize() -> void:
 		for i in range(90):
 			w.sync(m,1.0/60.0)
 		assert(Rect2(Vector2.ZERO,Vector2(viewport.size)).has_point(w.camera.unproject_position(Vector3(side*14,0,-25))))
-	# Procedural outer shirt faces have outward normals rather than disappearing through culling.
-	var arrays = w._shirt_mesh.surface_get_arrays(0)
-	var n: Vector3 = arrays[Mesh.ARRAY_NORMAL][0]
-	var p: Vector3 = arrays[Mesh.ARRAY_VERTEX][0]
-	assert(n.dot(Vector3(p.x,0,p.z))>0)
+	# Skinned model: outward normals, valid weights and clockwise (front-facing) triangles.
+	var arrays = PlayerModel.mesh().surface_get_arrays(0)
+	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var index: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	assert(normals[0].dot(Vector3(points[0].x,0,points[0].z))>0)
+	var inverted := 0
+	for i in range(0,index.size(),3):
+		var face := Plane(points[index[i]],points[index[i+1]],points[index[i+2]]).normal
+		if face.dot(normals[index[i]]+normals[index[i+1]]+normals[index[i+2]]) < -0.01:
+			inverted += 1
+	assert(inverted == 0)
+	# Fixed scenery is merged: only a handful of nodes may draw the stadium.
+	await process_frame
+	assert(w.find_children("*","MeshInstance3D",true,false).size() < 110)
+	# Every ambience and quality level applies without errors.
+	for ambience in range(Atmosphere.PRESETS.size()):
+		w.set_ambience(ambience)
+		for level in range(3):
+			w.set_quality(level)
+			w.sync(m,1.0/60.0)
+	# A goal stretches the net towards the stands, then everything returns to rest.
+	var net = w._nets[0]
+	var rest: PackedVector3Array = net._rest
+	w.start_goal({"team":0,"scorer":9,"pos":Vector2(1.0,-52.6),"height":1.0,"velocity":Vector2(0,-26),"vertical":1.0})
+	var bulge := 0.0
+	for i in range(150):
+		w.sync(m,1.0/60.0)
+		for k in range(rest.size()):
+			assert(net._points[k].is_finite())
+			bulge = maxf(bulge,net._points[k].distance_to(rest[k]))
+	assert(bulge > 0.15 and bulge < 2.0)
+	assert(w._goal_ball.z < -52.5 and w._goal_ball.z > -55.6)
+	print("Net bulge %.2f m, ball rests at %s" % [bulge,w._goal_ball])
+	w.end_goal()
+	assert(net._points == rest and is_equal_approx(w.camera.fov,w.FOV))
 	print("WORLD SMOKE PASS: 22 players, camera behind both halves, moving ball, kits, possession and geometry normals")
 	quit()
