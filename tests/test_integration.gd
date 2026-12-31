@@ -160,6 +160,29 @@ func _run() -> void:
 	game._begin_stroke(game.world.camera.unproject_position(Vector3(0,0.3,0)))
 	game._end_stroke(dest)
 	check(game.match_data.owner==-1,"portrait stroke releases ball")
+	check(game.overlay.radar_rect.end.y<game.ui.size.y*0.3 and screen.encloses(game.overlay.radar_rect),"radar at the top in portrait")
+	check(not game.overlay.radar_rect.intersects(game.board.get_global_rect()) and not game.overlay.radar_rect.intersects(game.pause_button.get_global_rect()),"radar does not cover the HUD")
+	# Rock-paper-scissors duel with the on-screen buttons.
+	live=game.match_data
+	live._stun.fill(0.0)
+	live.phase="playing"
+	live.owner=9
+	live._start_duel(14)
+	await process_frame
+	await process_frame
+	check(game.duel_box.visible and screen.encloses(game.duel_box.get_global_rect()) and not game._can_aim(),"duel options shown")
+	check(game.duel_buttons[0].get_child(0).get_child(0).text=="Amague" and game.duel_buttons[0].get_child(0).get_child(1).text=="Gana a Barrida","duel buttons explain the match-up")
+	for pressed in [true,false]:
+		var tap:=InputEventScreenTouch.new()
+		tap.index=0
+		tap.pressed=pressed
+		tap.position=game.duel_buttons[1].get_global_rect().get_center()
+		Input.parse_input_event(tap)
+		await process_frame
+	await process_frame
+	check(live.duel.is_empty() and not game.duel_box.visible and "Caño" in game.notice.text,"tapping an option resolves the duel")
+	live.phase="playing"
+	live.owner=-1
 	root.size=Vector2i(1280,720)
 	await process_frame
 	await process_frame

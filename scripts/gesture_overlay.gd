@@ -10,7 +10,8 @@ var radar_ball := Vector2.ZERO
 var radar_enabled := true
 var raised := false
 var portrait := false
-var bottom_inset := 0.0
+var radar_rect := Rect2(16,12,168,96)
+var radar_colors: Array[Color] = [Color("#83baff"),Color("#ff9675")]
 var attack_dir := -1.0
 const RAISED_COLOR := Color("#ffd166")
 
@@ -37,9 +38,7 @@ func _draw() -> void:
 		draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, 8, Color(0.02,0.1,0.12,0.9))
 		draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, ink)
 	if radar_enabled:
-		var r := Rect2(Vector2(size.x*0.5-63, size.y-94-bottom_inset), Vector2(126, 72))
-		if portrait:
-			r = Rect2(Vector2(size.x-108, size.y-152-bottom_inset), Vector2(92, 136))
+		var r := radar_rect
 		draw_style_box(_radar_style(), r)
 		var pitch := r.grow(-6)
 		draw_rect(pitch, Color(0.8,0.9,0.86,0.5), false, 1.0)
@@ -51,7 +50,7 @@ func _draw() -> void:
 		draw_arc(center, 8, 0, TAU, 24, Color(0.8,0.9,0.86,0.5),1.0,true)
 		for p in radar_players:
 			var pos: Vector2 = p.pos
-			draw_circle(_radar_point(pos,pitch),2.9,Color("#83baff") if p.team==0 else Color("#ff9675"))
+			draw_circle(_radar_point(pos,pitch),2.9,radar_colors[p.team])
 		draw_circle(_radar_point(radar_ball,pitch),3.3,Color.WHITE)
 
 func _radar_point(pos: Vector2, rect: Rect2) -> Vector2:

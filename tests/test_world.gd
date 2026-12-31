@@ -7,6 +7,8 @@ class FakeMatch:
 	var ball_pos := Vector2.ZERO
 	var ball_height := 0.0
 	var ball_velocity := Vector2.ZERO
+	var duel := {}
+	var aerial := ""
 	var owner := 0
 	var user_team := 0
 	var sign_dir := -1.0

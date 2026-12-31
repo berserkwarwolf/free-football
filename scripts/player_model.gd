@@ -285,6 +285,7 @@ static func pose(skeleton: Skeleton3D, gait: float, stride: float, action: Strin
 	var spread := [0.10 + 0.05 * stride, 0.10 + 0.05 * stride]
 	var hip_roll := 0.0
 	var twist := swing * 0.16 * stride
+	var hip_pitch := 0.0
 	match action:
 		"kick":
 			# Wind-up, strike at a quarter of the clip, then follow through.
@@ -309,6 +310,59 @@ static func pose(skeleton: Skeleton3D, gait: float, stride: float, action: Strin
 			elbow = [0.15, 0.15]
 			thigh = [0.45 * stretch, -0.1]
 			knee = [-0.9 * stretch, -0.25]
+		"slide":
+			# Down on one side, leading leg stretched, then back up.
+			var down := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.72, 1.0, t))
+			pelvis = Vector3(0, lerpf(0.95, 0.24, down), -0.45 * down)
+			hip_pitch = 0.95 * down
+			thigh = [0.75 * down, 0.55 * down]
+			knee = [-1.7 * down - 0.1, -0.05]
+			arm = [-1.0 * down, -0.5 * down]
+			spread = [0.35 + 0.5 * down, 0.35 + 0.3 * down]
+			lean = -0.35 * down
+		"feint":
+			# Shoulders one way, hips the other, with a step over the ball.
+			var sway := sin(t * TAU) * (1.0 - t * 0.4)
+			hip_roll = 0.20 * sway * side
+			pelvis.x = 0.22 * sway * side
+			pelvis.y -= 0.07 * absf(sway)
+			twist = 0.45 * sway * side
+			thigh[1] = 0.55 * maxf(0.0, sway) + 0.1
+			knee[1] = -0.7 * maxf(0.0, sway) - 0.2
+			spread = [0.45, 0.45]
+		"guard":
+			pelvis.y = 0.84
+			lean = -0.28
+			thigh = [0.50, 0.40]
+			knee = [-0.80, -0.70]
+			spread = [0.60, 0.60]
+			arm = [0.25, 0.25]
+		"header":
+			# Arch back, then snap forward through the ball at a third of the clip.
+			var rise := sin(PI * clampf(t * 1.25, 0.0, 1.0))
+			pelvis.y += 0.34 * rise
+			lean = lerpf(0.34, -0.60, smoothstep(0.12, 0.42, t)) * (1.0 - smoothstep(0.7, 1.0, t))
+			arm = [0.9 * rise, 0.9 * rise]
+			spread = [0.55, 0.55]
+			thigh = [-0.25 * rise, 0.25 * rise]
+			knee = [-1.0 * rise, -0.6 * rise]
+		"volley":
+			var strike := smoothstep(0.05, 0.36, t) * (1.0 - smoothstep(0.5, 1.0, t))
+			pelvis.y += 0.10 * strike
+			lean = 0.42 * strike
+			hip_roll = 0.30 * strike
+			thigh = [0.05, lerpf(-0.5, 1.45, smoothstep(0.05, 0.36, t)) * (1.0 - smoothstep(0.5, 1.0, t))]
+			knee = [-0.2, -lerpf(1.2, 0.1, smoothstep(0.05, 0.36, t))]
+			spread = [0.95 * strike + 0.1, 0.7 * strike + 0.1]
+		"bicycle":
+			# Body falls backwards while the kicking leg scissors overhead.
+			var flip := smoothstep(0.0, 0.32, t) * (1.0 - smoothstep(0.75, 1.0, t))
+			pelvis = Vector3(0, 0.95 + 0.25 * sin(PI * clampf(t * 1.6, 0.0, 1.0)) - 0.55 * smoothstep(0.45, 0.7, t) * flip, 0)
+			hip_pitch = 1.65 * flip
+			thigh = [lerpf(1.3, 0.2, smoothstep(0.15, 0.4, t)) * flip, lerpf(0.0, 1.5, smoothstep(0.12, 0.36, t)) * flip]
+			knee = [-0.9 * flip, -0.15]
+			arm = [-0.6 * flip, -0.6 * flip]
+			spread = [0.95 * flip + 0.1, 0.95 * flip + 0.1]
 		"celebrate":
 			var hop := absf(sin(t * TAU * 2.2))
 			pelvis.y += hop * 0.24
@@ -319,7 +373,7 @@ static func pose(skeleton: Skeleton3D, gait: float, stride: float, action: Strin
 			knee = [-0.6 * hop, -0.3 * hop]
 			lean = 0.08
 	skeleton.set_bone_pose_position(Bone.HIPS, pelvis)
-	_turn(skeleton, Bone.HIPS, 0.0, hip_roll, -twist * 0.6)
+	_turn(skeleton, Bone.HIPS, hip_pitch, hip_roll, -twist * 0.6)
 	_turn(skeleton, Bone.SPINE, lean + breath * 0.012, 0.0, twist * 1.6)
 	_turn(skeleton, Bone.HEAD, -lean * 0.7, 0.0, -twist)
 	_turn(skeleton, Bone.THIGH_L, thigh[0])

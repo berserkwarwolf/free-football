@@ -35,6 +35,10 @@ var menu_content: VBoxContainer
 var buttons: Control
 var pause_button: Button
 var footer: PanelContainer
+var duel_box: PanelContainer
+var duel_title: Label
+var duel_bar: ProgressBar
+var duel_buttons: Array[Button] = []
 var menu_mode := "home"
 var played := false
 var portrait := false
@@ -79,6 +83,8 @@ func _ready() -> void:
 	add_child(sfx)
 	match_data.event_message.connect(_on_event)
 	match_data.goal_scored.connect(_on_goal)
+	match_data.duel_started.connect(_on_duel)
+	match_data.duel_resolved.connect(_on_duel_resolved)
 	_create_ui()
 	_layout()
 	get_window().size_changed.connect(_layout)
@@ -123,6 +129,12 @@ func _process(delta: float) -> void:
 		overlay.show_cursor = _can_aim() and not world.camera.is_position_behind(ball3) and not drawing
 		if overlay.show_cursor:
 			overlay.cursor = world.camera.unproject_position(ball3)
+	var duelling: bool = not match_data.duel.is_empty() and menu_mode == "" and not home
+	duel_box.visible = duelling
+	footer.visible = not duelling
+	if duelling:
+		duel_bar.value = match_data.duel.time
+	overlay.radar_colors.assign(TEAMS[scheme])
 	overlay.attack_dir = match_data.direction(match_data.user_team)
 	overlay.raised = drawing and _flick() > 0.0
 	overlay.queue_redraw()
@@ -135,6 +147,39 @@ func _on_goal(info: Dictionary) -> void:
 	_cancel_stroke()
 	goal_time = GOAL_SECONDS
 	world.start_goal(info)
+
+func _on_duel(info: Dictionary) -> void:
+	_cancel_stroke()
+	var mine: Array = FootballMatch.ATTACK_ACTIONS if info.user_attacks else FootballMatch.DEFENCE_ACTIONS
+	var theirs: Array = FootballMatch.DEFENCE_ACTIONS if info.user_attacks else FootballMatch.ATTACK_ACTIONS
+	duel_title.text = "MANO A MANO  •  ¿Cómo lo pasás?" if info.user_attacks else "MANO A MANO  •  ¿Cómo la quitás?"
+	for i in 3:
+		var beats := ""
+		var loses := ""
+		for j in 3:
+			var value: int = FootballMatch.DUEL_TABLE[i][j] if info.user_attacks else -FootballMatch.DUEL_TABLE[j][i]
+			if value == 1: beats = theirs[j]
+			elif value == -1: loses = theirs[j]
+		var texts := duel_buttons[i].get_child(0)
+		texts.get_child(0).text = mine[i]
+		texts.get_child(1).text = "Gana a "+beats
+		texts.get_child(2).text = "Pierde con "+loses
+
+func _pick_duel(option: int) -> void:
+	if menu_mode == "":
+		match_data.choose_duel(option)
+
+func _on_duel_resolved(info: Dictionary) -> void:
+	world.play_duel(info)
+	var won: bool = info.outcome != 0 and (info.outcome == 1) == info.user_attacks
+	var attack: String = FootballMatch.ATTACK_ACTIONS[info.attack]
+	var defence: String = FootballMatch.DEFENCE_ACTIONS[info.defence]
+	var result := "¡Pelota suelta!"
+	if info.outcome != 0:
+		result = ("¡Lo pasaste!" if won else "Te la quitó") if info.user_attacks else ("¡Se la quitaste!" if won else "Te pasó")
+	notice.text = "%s\n%s contra %s" % [result,attack,defence]
+	notice_time = 2.4
+	if sound_on: sfx.play_effect("kick")
 
 func _finish_goal() -> void:
 	goal_time = 0.0
@@ -192,7 +237,7 @@ func _update_hud(delta: float) -> void:
 	phase_label.text = "Gol" if goal_time > 0.0 else PHASE_NAMES.get(phase,"")
 	phase_label.visible = phase_label.text != ""
 	if _can_aim():
-		possession_label.text = "TU JUGADA  •  TIEMPO LENTO"
+		possession_label.text = "¡DEFINÍ DE PRIMERA!" if match_data.aerial != "" else "TU JUGADA  •  TIEMPO LENTO"
 		possession_label.modulate = MINT
 		help_label.text = "Tocá un compañero o arrastrá hacia el destino. Trazo lento: raso. Trazo rápido: elevado."
 	else:
@@ -288,6 +333,45 @@ func _create_ui() -> void:
 	foot.add_child(possession_label)
 	foot.add_child(help_label)
 
+	duel_box=PanelContainer.new()
+	duel_box.add_theme_stylebox_override("panel",_style(Color(0.02,0.10,0.12,0.94),MINT,16,2,14))
+	ui.add_child(duel_box)
+	duel_box.visible=false
+	var duel_stack:=VBoxContainer.new()
+	duel_stack.add_theme_constant_override("separation",10)
+	duel_box.add_child(duel_stack)
+	duel_title=_label("",22,MINT)
+	duel_title.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	duel_stack.add_child(duel_title)
+	duel_bar=ProgressBar.new()
+	duel_bar.show_percentage=false
+	duel_bar.max_value=FootballMatch.DUEL_SECONDS
+	duel_bar.custom_minimum_size=Vector2(0,8)
+	duel_bar.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	duel_bar.add_theme_stylebox_override("background",_style(Color("#1c4145"),Color("#1c4145"),4,0,0))
+	duel_bar.add_theme_stylebox_override("fill",_style(MINT,MINT,4,0,0))
+	duel_stack.add_child(duel_bar)
+	var duel_row:=HBoxContainer.new()
+	duel_row.add_theme_constant_override("separation",10)
+	duel_row.size_flags_vertical=Control.SIZE_EXPAND_FILL
+	duel_stack.add_child(duel_row)
+	for i in 3:
+		var option:=_button("",_pick_duel.bind(i),Vector2(0,120))
+		option.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		option.size_flags_vertical=Control.SIZE_EXPAND_FILL
+		option.clip_text=true
+		var texts:=VBoxContainer.new()
+		texts.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		texts.alignment=BoxContainer.ALIGNMENT_CENTER
+		texts.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		for line in [[24,PALE],[15,MINT],[15,Color("#ffb199")]]:
+			var part:=_label("",line[0],line[1])
+			part.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+			texts.add_child(part)
+		option.add_child(texts)
+		duel_row.add_child(option)
+		duel_buttons.append(option)
+
 	panel=ColorRect.new()
 	panel.color=Color(0.02,0.08,0.10,0.75)
 	ui.add_child(panel)
@@ -318,19 +402,24 @@ func _layout() -> void:
 	world.set_portrait(portrait)
 	var inset := _safe_insets(window,reference)
 	overlay.portrait = portrait
-	overlay.bottom_inset = inset.w
 	var top := inset.y
 	if portrait:
 		_pin(board,0.0,0.0,Vector4(16,12+top,0,110+top))
 		board.anchor_right=1.0
 		board.offset_right=-138
 		_pin(pause_button,1.0,0.0,Vector4(-122,16+top,-16,72+top))
-		_pin(footer,0.0,1.0,Vector4(16,-112-inset.w,0,-16-inset.w))
+		overlay.radar_rect = Rect2(720-122,84+top,106,156)
+		_pin(footer,0.0,1.0,Vector4(16,-104-inset.w,0,-16-inset.w))
 		footer.anchor_right=1.0
-		footer.offset_right=-124
+		footer.offset_right=-16
+		_pin(duel_box,0.0,1.0,Vector4(16,-252-inset.w,0,-24-inset.w))
+		duel_box.anchor_right=1.0
+		duel_box.offset_right=-16
 	else:
 		_pin(board,0.5,0.0,Vector4(-250,12+top,250,110+top))
 		_pin(pause_button,1.0,0.0,Vector4(-126-inset.z,16+top,-16-inset.z,66+top))
+		overlay.radar_rect = Rect2(16+inset.x,12+top,168,96)
+		_pin(duel_box,0.5,1.0,Vector4(-380,-222-inset.w,380,-16-inset.w))
 		_pin(footer,0.0,1.0,Vector4(16+inset.x,-112-inset.w,460+inset.x,-14-inset.w))
 	_pin(notice,0.5,0.0,Vector4(-330,126+top,330,170+top))
 
@@ -424,7 +513,7 @@ func _show_menu(mode: String) -> void:
 		menu_content.add_child(_button("Cómo jugar",func(): _store_names(); _show_menu("guide")))
 	elif mode=="guide":
 		_menu_heading("Cómo jugar","Controlá la pelota, no los corredores.")
-		for instruction in ["1. Cuando tu equipo tenga la pelota, el tiempo se ralentiza.","2. Tocá un destino o dibujá un trazo en la dirección del pase o tiro.","3. Trazo lento: la pelota va al ras. Trazo rápido, como un latigazo: se eleva. Un trazo curvo añade efecto.","4. Tus jugadores se mueven y defienden solos. Los saques se controlan igual."]:
+		for instruction in ["1. Cuando tu equipo tenga la pelota, el tiempo se ralentiza.","2. Tocá un destino o dibujá un trazo en la dirección del pase o tiro.","3. Trazo lento: la pelota va al ras. Trazo rápido, como un latigazo: se eleva. Un trazo curvo añade efecto.","4. En cada mano a mano elegí una jugada: cada una gana a una, pierde con otra y empata con la tercera.","5. Con un centro elevado al área podés definir de primera: cabezazo, volea o chilena."]:
 			var item:=_label(instruction,18,PALE)
 			item.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 			item.custom_minimum_size.x=450
@@ -494,6 +583,7 @@ func _pause() -> void:
 
 func _exit_game() -> void:
 	home=true
+	notice.text=""
 	_finish_goal()
 	match_data.reset()
 	_show_menu("home")
@@ -510,6 +600,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if goal_time < GOAL_SECONDS-1.0 and ((event is InputEventScreenTouch and event.pressed) or (event is InputEventMouseButton and event.pressed)):
 			_finish_goal()
 			get_viewport().set_input_as_handled()
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode >= KEY_1 and event.keycode <= KEY_3:
+		_pick_duel(event.keycode-KEY_1)
 		return
 	if home or menu_mode!="" or not match_data.can_aim():
 		return

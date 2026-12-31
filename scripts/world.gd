@@ -45,8 +45,8 @@ var _camera_target := Vector3.ZERO
 const HALF_WIDTH := 34.0
 const HALF_LENGTH := 52.5
 const FOV := 58.0
-## Upright phones need a taller, higher view to keep the wings in frame.
-const PORTRAIT_FOV := 72.0
+## Slightly taller view on upright phones.
+const PORTRAIT_FOV := 60.0
 var portrait := false
 const SKINS := ["#d5a27f", "#a76a49", "#70432e", "#e1b18d", "#ad7859", "#563424"]
 const HAIRS := ["#27231f", "#101716", "#5d3c25", "#574631", "#30231e", "#8a6a3c"]
@@ -640,12 +640,22 @@ func _act(model: Dictionary, action: String, length: float, side := 1.0) -> void
 	model["action_length"] = length
 	model["action_side"] = side
 
+## Show the actions both players picked in a one-on-one.
+func play_duel(info: Dictionary) -> void:
+	var side := 1.0 if randf() < 0.5 else -1.0
+	_act(_players[info.attacker],"feint" if info.attack != 2 else "kick",0.7 if info.attack != 2 else PlayerModel.KICK_TIME,side)
+	_act(_players[info.defender],["slide","kick","guard"][info.defence],[1.1,PlayerModel.KICK_TIME,0.7][info.defence],side)
+
 func _pose_model(model: Dictionary, delta: float, stride: float) -> void:
 	var action: String = model["action"]
 	var t := 0.0
 	if action != "":
 		model["action_time"] += delta
 		t = model["action_time"]/model["action_length"]
+		if model.get("hold",false):
+			# Waiting for the user's first-time finish: just before contact.
+			model["action_time"] = 0.22*float(model["action_length"])
+			t = 0.22
 		if t >= 1.0:
 			if action in ["throw_ready","celebrate"]:
 				t = fmod(t,1.0)
@@ -775,11 +785,21 @@ func _detect_actions(match_data) -> void:
 	if match_data.phase == "throw_in" and owner >= 0:
 		if _players[owner]["action"] != "throw_ready":
 			_act(_players[owner],"throw_ready",1.0)
+	elif match_data.aerial != "" and owner >= 0:
+		if _players[owner]["action"] != match_data.aerial:
+			_act(_players[owner],match_data.aerial,0.75)
+			_players[owner]["hold"] = true
 	elif _last_owner >= 0 and owner < 0 and match_data.phase == "playing":
-		if _players[_last_owner]["action"] == "":
-			_act(_players[_last_owner],"kick",PlayerModel.KICK_TIME)
+		var held: bool = _players[_last_owner].get("hold",false)
+		_players[_last_owner]["hold"] = false
+		if held or _players[_last_owner]["action"] == "":
+			if not held:
+				_act(_players[_last_owner],"kick",PlayerModel.KICK_TIME)
 			var v: Vector2 = match_data.ball_velocity
 			effects.kick(Vector3(match_data.ball_pos.x,0.04,match_data.ball_pos.y),Vector3(v.x,0,v.y).normalized())
+	if match_data.aerial == "":
+		for model in _players:
+			model["hold"] = false
 	_last_owner = owner
 	if owner >= 0 or match_data.ball_velocity.length() < 13.0:
 		return
@@ -885,11 +905,24 @@ func _camera_sync(match_data,delta: float,controlled: bool) -> void:
 		var owner_p: Vector2 = match_data.players[owner].get("pos",focus)
 		focus = owner_p.lerp(focus,0.32)
 	var dir := float(match_data.direction(match_data.user_team))
-	var desired := Vector3(clampf(focus.x,-38.0,38.0),10.4,clampf(focus.y-dir*15.4,-64.0,64.0))
-	var target := Vector3(focus.x*0.89,0.7,clampf(focus.y+dir*15.8,-54.0,54.0))
-	if portrait:
-		desired = Vector3(clampf(focus.x*0.92,-34.0,34.0),20.0,clampf(focus.y-dir*19.0,-66.0,66.0))
-		target = Vector3(focus.x*0.80,0.7,clampf(focus.y+dir*9.0,-50.0,50.0))
+	# Low and close behind the player, turned towards goal; nearer as it approaches.
+	var goal := Vector2(0,dir*HALF_LENGTH)
+	var near := 1.0-clampf((focus.distance_to(goal)-20.0)/32.0,0.0,1.0)
+	var turn := clampf(atan2(goal.x-focus.x,maxf(1.0,(goal.y-focus.y)*dir)),-0.62,0.62)
+	var ahead := Vector2(sin(turn),cos(turn)*dir)
+	var back := lerpf(20.0,11.5,near) if portrait else lerpf(16.0,11.0,near)
+	var height := lerpf(10.5,5.5,near) if portrait else lerpf(8.6,5.2,near)
+	var look := lerpf(13.0,12.0,near)
+	if match_data.duel.size() > 0:
+		back = 9.0
+		height = 4.2
+		look = 5.0 if portrait else 1.0
+	var desired := Vector3(clampf(focus.x-ahead.x*back,-38.0,38.0),height,focus.y-ahead.y*back)
+	# Stay in front of the stand behind the user's own goal.
+	var excess := maxf(0.0,absf(desired.z)-63.0)
+	desired.z = clampf(desired.z,-63.0,63.0)
+	desired.y += excess*0.35
+	var target := Vector3(focus.x+ahead.x*look,0.7,clampf(focus.y+ahead.y*look,-54.0,54.0))
 	# At a corner, a conventional goal-facing camera looks into the stands
 	# and cuts off the penalty area. Stay inside the stadium safety margin
 	# and look diagonally inwards, behind the corner kicker's facing.

@@ -7,6 +7,8 @@ Juego original de fútbol 3D para Android. Partidos libres contra la IA, sin des
 - Elegí el nombre de tus dos equipos y uno de los cuatro pares de camisetas.
 - Los 22 jugadores se mueven y defienden por sí mismos.
 - Cuando tu equipo tiene la pelota, aparece **TU JUGADA** y se ralentiza el tiempo: poco si tenés espacio, para que tus compañeros se desmarquen, y casi del todo si te marcan de cerca o mientras dibujás. Tocá un destino o dibujá con el dedo la trayectoria de un pase o remate. Soltá para ejecutar. Un trazo curvo aplica efecto; un trazo lento va al ras y uno rápido, como un latigazo, se eleva (el trazo cambia de color y dice **Raso** o **Elevado**). Se juega en vertical u horizontal: girá el teléfono.
+- **Mano a mano:** cuando un rival te encara (o vos a él) el juego espera y cada uno elige una acción, como en piedra, papel o tijera. Amague gana a Barrida, Caño gana a Aguantar y Autopase gana a Quite; cada una pierde con otra y empata con la tercera (pelota suelta).
+- **Definición de primera:** si un centro elevado le llega a un compañero cerca del arco, podés cabecear, hacer una volea o una chilena dibujando el tiro antes de que baje la pelota. En los tiros libres cercanos hay barrera y en los córners el área se llena.
 - El partido sigue con dos tiempos de 45 minutos simulados, marcador, goles, laterales, córners, saques de arco, tiros libres, penales y fuera de juego simplificado.
 - Elegí el clima (**Día, Atardecer, Noche o Lluvia**) en el menú y la calidad gráfica (**Bajo, Medio, Alto**) en la pausa. Si el teléfono no llega a unos 40 cuadros por segundo, la calidad baja sola.
 - Los goles tienen festejo, con la red en movimiento; un toque lo saltea.
