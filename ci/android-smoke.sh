@@ -9,65 +9,154 @@ export PATH="$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PA
 pkg=com.berserkwarwolf.freefootball
 mkdir -p build
 avd_name="freefootball_api35_${GITHUB_RUN_ID:-$$}_${GITHUB_RUN_ATTEMPT:-1}"
-export ANDROID_SERIAL=emulator-5556
-if adb devices | grep -q '^emulator-5556[[:space:]]'; then
+serial=emulator-5556
+
+# Start the host-level server prior to launching the emulator. Network/device
+# selection is explicit for every command that actually contacts a device.
+echo "Starting ADB server"
+env -u ANDROID_SERIAL timeout -k 5 20 adb start-server
+attached="$(env -u ANDROID_SERIAL timeout -k 5 15 adb devices)"
+if grep -q '^emulator-5556[[:space:]]' <<< "$attached"; then
   echo "Refusing to overwrite or operate another emulator on port 5556" >&2
   exit 1
 fi
-echo no | avdmanager create avd --name "$avd_name" --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+export ANDROID_SERIAL="$serial"
+adb_cmd() {
+  timeout -k 5 "${ADB_TIMEOUT:-30}" adb -s "$serial" "$@"
+}
+
+echo "Creating isolated Android 35 AVD: $avd_name"
+echo no | timeout -k 5 60 avdmanager create avd --name "$avd_name" --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+echo "Launching emulator (KVM; SwiftShader)"
 emulator -avd "$avd_name" -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader -accel on -memory 4096 -camera-front none -camera-back none \
-  > build/emulator.log 2>&1 &
+  -gpu swiftshader -accel on -memory 3072 -cores 2 -netdelay none -netspeed full \
+  -camera-front none -camera-back none > build/emulator.log 2>&1 &
 emulator_pid=$!
 cleanup() {
-  adb logcat -d > build/android-logcat.txt || true
-  adb exec-out screencap -p > build/android-screen.png || true
-  adb emu kill || true
+  local status=$?
+  trap - EXIT
+  set +e
+  echo "Collecting emulator diagnostics (exit status $status)"
+  local state
+  state="$(ADB_TIMEOUT=8 adb_cmd get-state 2>/dev/null)"
+  if [[ "$state" == device ]]; then
+    ADB_TIMEOUT=20 adb_cmd logcat -d > build/android-logcat.txt 2>&1 || true
+    ADB_TIMEOUT=12 adb_cmd exec-out screencap -p > build/android-screen.png || true
+    ADB_TIMEOUT=10 adb_cmd emu kill || true
+  fi
+  # Only signal the emulator process started by this script, never other AVDs.
   kill "$emulator_pid" 2>/dev/null || true
+  for unused in 1 2 3; do
+    kill -0 "$emulator_pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill -KILL "$emulator_pid" 2>/dev/null || true
+  wait "$emulator_pid" 2>/dev/null || true
+  echo "Last emulator log lines:"
+  tail -n 80 build/emulator.log || true
+  exit "$status"
 }
 trap cleanup EXIT
-timeout 240 adb wait-for-device
-timeout 240 bash -c 'while [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" != 1 ]]; do sleep 3; done'
-adb shell input keyevent 82
-adb shell wm size 720x1280
-adb shell wm density 240
-adb shell settings put global window_animation_scale 0
-adb shell settings put global transition_animation_scale 0
-adb shell settings put global animator_duration_scale 0
-adb shell svc wifi disable
-adb shell svc data disable
-adb install -r build/Free-Football.apk
-adb logcat -c
-activity="$(adb shell cmd package resolve-activity --brief "$pkg" | tr -d '\r' | tail -1)"
+
+# One bounded boot timeout instead of consecutive waits. Fail immediately if
+# the emulator process dies, and surface progress even when ADB is offline.
+echo "Waiting up to 300 seconds for Android to finish booting"
+boot_deadline=$((SECONDS+300))
+next_report=$SECONDS
+booted=false
+while (( SECONDS < boot_deadline )); do
+  if ! kill -0 "$emulator_pid" 2>/dev/null; then
+    echo "Emulator exited during boot" >&2
+    exit 1
+  fi
+  state="$(ADB_TIMEOUT=6 adb_cmd get-state 2>/dev/null | tr -d '\r' || true)"
+  boot=""
+  if [[ "$state" == device ]]; then
+    boot="$(ADB_TIMEOUT=8 adb_cmd shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    if [[ "$boot" == 1 ]]; then
+      booted=true
+      break
+    fi
+  fi
+  if (( SECONDS >= next_report )); then
+    printf 'Boot: adb=%s sys.boot_completed=%s, %ss remaining\n' "${state:-unavailable}" "${boot:-unset}" "$((boot_deadline-SECONDS))"
+    tail -n 4 build/emulator.log || true
+    next_report=$((SECONDS+15))
+  fi
+  sleep 3
+done
+[[ "$booted" == true ]] || { echo "Emulator boot timeout" >&2; exit 1; }
+
+echo "Android boot complete; configuring the isolated device"
+adb_cmd shell input keyevent 82
+adb_cmd shell wm size 720x1280
+adb_cmd shell wm density 240
+adb_cmd shell settings put global window_animation_scale 0
+adb_cmd shell settings put global transition_animation_scale 0
+adb_cmd shell settings put global animator_duration_scale 0
+adb_cmd shell svc wifi disable
+adb_cmd shell svc data disable
+echo "Installing verified APK"
+ADB_TIMEOUT=150 adb_cmd install -r build/Free-Football.apk
+adb_cmd logcat -c
+activity="$(adb_cmd shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tr -d '\r' | tail -1)"
 [[ "$activity" == "$pkg/"* ]] || { echo "Missing launcher activity: $activity" >&2; exit 1; }
-timeout 90 adb shell am start -W -n "$activity"
+
+echo "Starting game activity: $activity"
+ADB_TIMEOUT=90 adb_cmd shell am start -W -n "$activity"
 sleep 12
-pid="$(adb shell pidof "$pkg" | tr -d '\r')"
+pid="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
 [[ -n "$pid" ]] || { echo "App exited after launch" >&2; exit 1; }
+
 # Read the real rendered dimensions; Android wm size often returns portrait
-# even when the active display is rotated for a landscape game.
-adb exec-out screencap -p > build/android-menu.png
-read -r width height < <(python3 -c 'import struct; f=open("build/android-menu.png","rb"); f.seek(16); print(*struct.unpack(">II", f.read(8)))')
+# even when the active display is rotated for a landscape game. Wait briefly
+# for the activity rotation instead of failing during its splash screen.
+echo "Waiting for the landscape game menu"
+width=0
+height=0
+for unused in 1 2 3 4 5; do
+  if ! ADB_TIMEOUT=15 adb_cmd exec-out screencap -p > build/android-menu.png; then
+    sleep 3
+    continue
+  fi
+  if ! dimensions="$(python3 -c 'import struct; b=open("build/android-menu.png","rb").read(24); assert b[:8]==bytes([137,80,78,71,13,10,26,10]) and b[12:16]==b"IHDR"; w,h=struct.unpack(">II",b[16:24]); assert 100<=w<=10000 and 100<=h<=10000; print(w,h)' 2>/dev/null)"; then
+    sleep 3
+    continue
+  fi
+  read -r width height <<< "$dimensions"
+  if (( width > height )); then break; fi
+  sleep 3
+done
 (( width > height )) || { echo "Expected landscape activity, got ${width}x${height}" >&2; exit 1; }
-adb shell input tap "$((width/2))" "$((height*68/100))"
-sleep 4
-adb logcat -d --pid "$pid" | grep 'FF_MATCH_STARTED' || { echo "Play button did not start the match" >&2; exit 1; }
+
+echo "Starting a match via touch (${width}x${height})"
+# The emulated GPU may be slow to finish the initial 3D scene; retry only
+# while the explicit start marker has not appeared.
+for unused in 1 2 3; do
+  adb_cmd shell input tap "$((width/2))" "$((height*68/100))"
+  sleep 4
+  adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
+  if grep -q 'FF_MATCH_STARTED' build/android-game-log.txt; then break; fi
+done
+grep 'FF_MATCH_STARTED' build/android-game-log.txt || { echo "Play button did not start the match" >&2; exit 1; }
+
+echo "Executing first in-game strike via touchscreen"
 # Mark a forward pass/shot at kickoff; try a short follow-up tap if the first
 # gesture went through a transient UI boundary.
-adb shell input swipe "$((width/2))" "$((height*72/100))" "$((width*55/100))" "$((height*36/100))" 450
+adb_cmd shell input swipe "$((width/2))" "$((height*72/100))" "$((width*55/100))" "$((height*36/100))" 450
 sleep 3
-adb logcat -d --pid "$pid" > build/android-game-log.txt
+adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
 if ! grep -q 'FF_STRIKE' build/android-game-log.txt; then
-  adb shell input tap "$((width*53/100))" "$((height*35/100))"
+  adb_cmd shell input tap "$((width*53/100))" "$((height*35/100))"
   sleep 4
 fi
-pid_after="$(adb shell pidof "$pkg" | tr -d '\r')"
+pid_after="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
 [[ "$pid_after" == "$pid" ]] || { echo "Game crashed or restarted after touch input" >&2; exit 1; }
-adb logcat -d --pid "$pid" > build/android-game-log.txt
+adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
 grep 'FF_STRIKE' build/android-game-log.txt || { echo "No in-game strike confirmed" >&2; exit 1; }
 if grep -E 'SCRIPT ERROR:|Parse Error:|FATAL EXCEPTION|Fatal signal' build/android-game-log.txt; then
   echo "Fatal errors detected in app log" >&2
   exit 1
 fi
-adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "$pkg"
+adb_cmd shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "$pkg"
 echo "PASS: APK installed, launched offline, started a match, performed a strike and remained running."

@@ -79,6 +79,7 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
 
       - name: Install and smoke test actual Android APK
+        timeout-minutes: 15
         run: bash ci/android-smoke.sh
 
       - name: Save diagnostics
