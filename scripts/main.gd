@@ -63,6 +63,11 @@ func _ready() -> void:
 	_create_ui()
 	_show_menu("home")
 	world.sync(match_data,0.016)
+	if DisplayServer.get_name()!="headless":
+		RenderingServer.frame_post_draw.connect(_menu_frame_ready, CONNECT_ONE_SHOT)
+
+func _menu_frame_ready() -> void:
+	print("FF_MENU_READY")
 
 func _process(delta: float) -> void:
 	if world == null or match_data == null:

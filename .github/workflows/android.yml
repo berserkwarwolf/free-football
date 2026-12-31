@@ -101,6 +101,8 @@ jobs:
 
       - name: Install and smoke test actual Android APK
         timeout-minutes: 15
+        env:
+          FF_EMULATOR_GPU: ${{ vars.FF_EMULATOR_GPU || 'lavapipe' }}
         run: bash ci/android-smoke.sh
 
       - name: Save diagnostics
@@ -120,6 +122,8 @@ jobs:
             build/android-game-log.txt
             build/android-screen.png
             build/android-menu.png
+            build/android-match.png
+            build/android-render-check.txt
 
 
   publish:
@@ -148,7 +152,20 @@ jobs:
           if [[ "$(cat signing-mode.txt)" == ephemeral ]]; then
             printf '\n%s\n' 'Firma de pruebas nueva en cada compilación: Android puede exigir desinstalar la versión anterior para instalar esta. Esto puede borrar los datos locales. Para actualizaciones sin reinstalar, configurá una única clave privada en los secretos del repositorio.' >> release-notes.txt
           fi
-          printf '\nPruebas: regresión Godot, arranque headless, firma y metadatos del APK, instalación, inicio de partido y primer trazo confirmado offline en emulador Android API 35.\n' >> release-notes.txt
+          printf '\nPruebas: regresión Godot, arranque headless, firma y metadatos del APK, instalación, inicio de partido, primer trazo y verificación visual del campo y marcador, offline en emulador Android API 35.\n' >> release-notes.txt
           gh release create "$RELEASE_TAG" Free-Football.apk Free-Football.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Free Football – build $GITHUB_RUN_NUMBER" \
             --notes-file release-notes.txt --latest
+
+      - name: Label superseded early build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # Build 4 predated pixel verification; retain it without promoting a
+          # release known to have a blank pitch on the SwiftShader emulator.
+          if [[ "$(gh release view build-4-1 --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease 2>/dev/null || true)" == false ]]; then
+            printf '%s\n\n' 'Versión preliminar sustituida: el emulador SwiftShader presentó errores de renderizado 3D. Usá el último release validado visualmente.' > old-release-notes.txt
+            gh release view build-4-1 --repo "$GITHUB_REPOSITORY" --json body --jq .body >> old-release-notes.txt
+            gh release edit build-4-1 --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --notes-file old-release-notes.txt
+          fi

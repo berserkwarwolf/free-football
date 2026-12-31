@@ -11,7 +11,7 @@ Cada cambio del juego en main activa el workflow **Android APK**. También admit
 2. Importa el proyecto y ejecuta todas las pruebas `tests/test_*.gd` y el arranque headless.
 3. Exporta y firma un APK de desarrollo; comprueba la firma, ID de paquete y arquitecturas.
 4. Guarda el APK y su SHA-256 en el artifact del run.
-5. Instala ese mismo APK en un emulador Android 35 x86_64, corta datos y Wi-Fi, abre el juego, comienza un partido, ejecuta un trazo y comprueba que no haya errores fatales.
+5. Instala ese mismo APK en un emulador Android 35 x86_64, corta datos y Wi-Fi, abre el juego, comienza un partido, ejecuta un trazo y comprueba que no haya errores fatales o de shaders, y que la captura de pantalla contenga el césped y marcador visibles.
 6. Solo si todo lo anterior pasa, publica un Release con etiqueta única y lo marca como último.
 
 - APK: [último Release](https://github.com/berserkwarwolf/free-football/releases/latest).
@@ -47,7 +47,7 @@ GODOT=godot bash ci/export-android.sh
 
 El proceso genera `build/Free-Football.apk`, `build/Free-Football.apk.sha256` y archivos de evidencia.
 
-Para la prueba automatizada del APK local se necesita además un emulador Android 35 Google APIs x86_64, KVM y ADB. El script de emulador crea una instancia de prueba, no borra ni instala nada en un teléfono personal. Ejecútelo solo con ningún teléfono conectado y ningún otro emulador activo:
+Para la prueba automatizada del APK local se necesita además un emulador Android 35 Google APIs x86_64, KVM y ADB. El script usa Mesa Lavapipe por defecto; se puede configurar FF_EMULATOR_GPU para probar otro backend. El script de emulador crea una instancia de prueba, no borra ni instala nada en un teléfono personal. Ejecútelo solo con ningún teléfono conectado y ningún otro emulador activo:
 
 ```sh
 bash ci/android-smoke.sh

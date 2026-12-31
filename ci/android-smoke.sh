@@ -62,9 +62,11 @@ printf '%s
 ' "$listed"
 grep -Fxq "$avd_name" <<< "$listed" || { echo "Emulator cannot discover the verified AVD" >&2; exit 1; }
 
-echo "Launching emulator (KVM; SwiftShader)"
+gpu="${FF_EMULATOR_GPU:-lavapipe}"
+case "$gpu" in lavapipe|swangle|swiftshader|software) ;; *) echo "Unexpected FF_EMULATOR_GPU: $gpu" >&2; exit 1;; esac
+echo "Launching emulator (KVM; $gpu)"
 emulator -avd "$avd_name" -port 5556 -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader -accel on -memory 3072 -cores 2 -netdelay none -netspeed full \
+  -gpu "$gpu" -accel on -memory 3072 -cores 2 -netdelay none -netspeed full \
   -camera-front none -camera-back none > build/emulator.log 2>&1 &
 emulator_pid=$!
 cleanup() {
@@ -129,6 +131,8 @@ adb_cmd shell wm density 240
 adb_cmd shell settings put global window_animation_scale 0
 adb_cmd shell settings put global transition_animation_scale 0
 adb_cmd shell settings put global animator_duration_scale 0
+# Suppress Android's first-use fullscreen confirmation on this disposable test AVD.
+adb_cmd shell settings put secure immersive_mode_confirmations confirmed
 adb_cmd shell svc wifi disable
 adb_cmd shell svc data disable
 echo "Installing verified APK"
@@ -146,6 +150,15 @@ pid="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
 # Read the real rendered dimensions; Android wm size often returns portrait
 # even when the active display is rotated for a landscape game. Wait briefly
 # for the activity rotation instead of failing during its splash screen.
+echo "Waiting for the rendered game menu marker"
+for unused in $(seq 1 12); do
+  adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
+  if grep -q 'FF_MENU_READY' build/android-game-log.txt; then break; fi
+  sleep 3
+done
+grep 'FF_MENU_READY' build/android-game-log.txt || { echo "Game did not report the rendered menu ready" >&2; exit 1; }
+# Give the compositor time to deliver the newly drawn frame.
+sleep 3
 echo "Waiting for the landscape game menu"
 width=0
 height=0
@@ -189,9 +202,15 @@ pid_after="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
 [[ "$pid_after" == "$pid" ]] || { echo "Game crashed or restarted after touch input" >&2; exit 1; }
 adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
 grep 'FF_STRIKE' build/android-game-log.txt || { echo "No in-game strike confirmed" >&2; exit 1; }
-if grep -E 'SCRIPT ERROR:|Parse Error:|FATAL EXCEPTION|Fatal signal' build/android-game-log.txt; then
-  echo "Fatal errors detected in app log" >&2
+# Do not treat a running process as proof of visible 3D rendering. Wait after
+# the first strike and capture actual Android compositor pixels.
+sleep 5
+ADB_TIMEOUT=15 adb_cmd exec-out screencap -p > build/android-match.png
+adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
+if grep -Ei 'SCRIPT ERROR:|Parse Error:|FATAL EXCEPTION|Fatal signal|SceneShaderGLES3|Program linking failed|Fragment shader active uniforms|shader.*(compile|compilation|link).*(failed|error)|failed to (compile|link).*shader' build/android-game-log.txt; then
+  echo "Fatal or rendering shader errors detected in app log" >&2
   exit 1
 fi
+python3 ci/check-screenshot.py build/android-match.png | tee build/android-render-check.txt
 adb_cmd shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "$pkg"
-echo "PASS: APK installed, launched offline, started a match, performed a strike and remained running."
+echo "PASS: APK installed, launched offline, started a match, performed a strike and displayed the rendered football pitch and HUD."
