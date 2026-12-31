@@ -20,6 +20,13 @@ const PLAYER_SPEED := 6.2
 const KEEPER_SPEED := 5.8
 const CLOCK_RATE := 15.0
 const AIM_SPEED := 0.08
+## Speed of play while the user holds the ball unpressed and is not drawing:
+## slow enough to think, fast enough for team-mates to make their runs.
+const FREE_SPEED := 0.30
+## How much of the attacking shape the CPU team commits (difficulty balance).
+const CPU_SUPPORT := 0.4
+const PRESSURE_NEAR := 3.5
+const PRESSURE_FAR := 8.0
 const TEAM_SIZE := 11
 
 # Formation is defined for a team defending positive Y. The other team mirrors it.
@@ -29,6 +36,15 @@ const FORMATION := [
 	Vector2(-19, 9), Vector2(0, 15), Vector2(19, 9),
 	Vector2(-21, -8), Vector2(0, -14), Vector2(21, -8),
 ]
+# Attacking shape: x is the lane, y the distance ahead of the ball (negative = cover).
+const ATTACK_SHAPE := [
+	Vector2(0, 0),
+	Vector2(-25, -7), Vector2(-8, -20), Vector2(8, -20), Vector2(25, -7),
+	Vector2(-13, 5), Vector2(0, -8), Vector2(13, 5),
+	Vector2(-22, 13), Vector2(0, 16), Vector2(22, 13),
+]
+# Furthest advance allowed per role, measured from the halfway line.
+const ATTACK_LIMIT := [0.0, 30.0, 8.0, 8.0, 30.0, 40.0, 30.0, 40.0, 46.0, 46.0, 46.0]
 const ROLES := ["GK", "LB", "CB", "CB", "RB", "LM", "CM", "RM", "LW", "ST", "RW"]
 const NUMBERS := [1, 3, 4, 5, 2, 8, 6, 10, 11, 9, 7]
 
@@ -48,6 +64,8 @@ var restart_index := 9
 var last_touch_team := 0
 var last_touch_player := -1
 var aim_slowdown := true
+## Set by the input layer while a stroke is being drawn.
+var drawing := false
 var _rng := RandomNumberGenerator.new()
 var _restart_elapsed := 0.0
 var _owner_elapsed := 0.0
@@ -381,6 +399,51 @@ func _ai_restart() -> void:
 				loft = 0.12
 	_do_strike(target, _rng.randf_range(-0.15, 0.15), loft, 0.70)
 
+## Rate of play while the user has the ball: full slow motion when drawing or
+## under pressure, faster when there is room so the attack can develop.
+func aim_rate() -> float:
+	if drawing or owner < 0:
+		return AIM_SPEED
+	var p: Vector2 = players[owner].pos
+	var rival := _nearest_player(1 - int(players[owner].team), p)
+	if rival < 0:
+		return FREE_SPEED
+	var room := clampf((p.distance_to(players[rival].pos) - PRESSURE_NEAR) / (PRESSURE_FAR - PRESSURE_NEAR), 0.0, 1.0)
+	return lerpf(AIM_SPEED, FREE_SPEED, room)
+
+## Most advanced onside position for a team, as progress towards the rival goal.
+func _onside_line(team: int, reference: Vector2) -> float:
+	var dir := direction(team)
+	var last := -INF
+	var second := -INF
+	for p in players:
+		if p.team == team:
+			continue
+		var y: float = p.pos.y * dir
+		if y > last:
+			second = last
+			last = y
+		elif y > second:
+			second = y
+	return maxf(0.0, maxf(reference.y * dir, second))
+
+## Where an outfielder supports an attack: ahead of the ball, onside, and
+## arriving in the box when the ball reaches the last third.
+func _support_target(i: int, reference: Vector2, line: float) -> Vector2:
+	var slot := i % TEAM_SIZE
+	var dir := direction(int(players[i].team))
+	var ball_progress := reference.y * dir
+	var progress: float = minf(ball_progress + ATTACK_SHAPE[slot].y, ATTACK_LIMIT[slot])
+	var lane: float = ATTACK_SHAPE[slot].x * -dir
+	if slot >= 8:
+		var closing := clampf((ball_progress - 15.0) / 20.0, 0.0, 1.0)
+		lane = lerpf(lane, lane * 0.38, closing)
+		if slot == 9:
+			lane = -signf(reference.x) * minf(5.0, absf(reference.x) * 0.4)
+	if ATTACK_SHAPE[slot].y > 0.0:
+		progress = minf(progress, line - 0.6)
+	return Vector2(clampf(lane + reference.x * 0.15, -31.0, 31.0), clampf(progress, -49.5, 49.5) * dir)
+
 func _step_players(dt: float) -> void:
 	var possessing_team := -1
 	if owner >= 0:
@@ -389,6 +452,9 @@ func _step_players(dt: float) -> void:
 	if owner < 0:
 		ball_reference += ball_velocity * 0.3
 	ball_reference = _clamp_field(ball_reference)
+	# A pass in flight still belongs to the attack: nobody drops back meanwhile.
+	var attacking_team := possessing_team if owner >= 0 else last_touch_team
+	var onside_line := _onside_line(attacking_team, ball_pos)
 	var chasers := [_nearest_player(0, ball_reference, false), _nearest_player(1, ball_reference, false)]
 	for i in range(players.size()):
 		var p = players[i]
@@ -403,11 +469,12 @@ func _step_players(dt: float) -> void:
 				target = Vector2(clampf(ball_reference.x, -12.5, 12.5), goal_y + dir * clampf(absf(ball_reference.y - goal_y) * 0.70, 1.0, 10.0))
 		else:
 			target.x = clampf(target.x + ball_reference.x * 0.22, -31.0, 31.0)
-			target.y = clampf(target.y + ball_reference.y * 0.40 + (dir * 8.0 if possessing_team == team else -dir * 3.5), -49.5, 49.5)
+			target.y = clampf(target.y + ball_reference.y * 0.40 - dir * 3.5, -49.5, 49.5)
+			if team == attacking_team:
+				var support := _support_target(i, ball_reference, onside_line)
+				target = support if team == user_team else target.lerp(support, CPU_SUPPORT)
 			if i == chasers[team] and possessing_team != team:
 				target = ball_reference
-			elif i == chasers[team] and possessing_team == team:
-				target = position + Vector2(0, dir * 8.0)
 		if owner < 0 and i == _receiver:
 			# Intended receivers anticipate the endpoint until the pass comes
 			# close; then they actively control it instead of running away.
@@ -562,7 +629,7 @@ func tick(delta: float) -> void:
 			_ai_restart()
 		return
 	if can_aim() and aim_slowdown:
-		elapsed *= AIM_SPEED
+		elapsed *= aim_rate()
 	# Substeps preserve interception and line crossing even at low framerates.
 	while elapsed > 0.0:
 		var dt := minf(elapsed, 1.0 / 60.0)

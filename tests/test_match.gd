@@ -116,7 +116,17 @@ func _run() -> void:
 	game.owner = 9
 	game.clock = 100.0
 	run_seconds(game, 1.0)
-	expect(game.clock > 100.0 and game.clock < 102.0, "slow-time on user possession")
+	expect(game.clock > 102.0 and game.clock < 106.0, "play is slowed but flows while the user is unmarked")
+	game.owner = 9
+	game.clock = 100.0
+	game.drawing = true
+	run_seconds(game, 1.0)
+	expect(game.clock > 100.0 and game.clock < 102.0, "full slow-time while drawing")
+	game.drawing = false
+	game.owner = 9
+	game.players[12].pos = game.players[9].pos + Vector2(2.5, 0)
+	expect(is_equal_approx(game.aim_rate(), Match.AIM_SPEED), "full slow-time under pressure")
+
 	game.clock = 2699.9
 	run_seconds(game, 1.0)
 	expect(game.phase == "halftime" and is_equal_approx(game.clock, 2700.0), "halftime stops play at 45 minutes")
@@ -127,6 +137,42 @@ func _run() -> void:
 	game.clock = 5399.9
 	run_seconds(game, 0.5)
 	expect(game.phase == "fulltime" and is_equal_approx(game.clock, 5400.0), "match terminates on 90 minutes")
+
+	# Team-mates must support the attack instead of falling back during a pass.
+	for half_number in [1, 2]:
+		game = fresh()
+		game.half = half_number
+		game._reset_formation(0)
+		var up: float = game.direction(0)
+		game.phase = "playing"
+		game.owner = 6
+		game.players[6].pos = Vector2(0, 0)
+		game._attach_ball()
+		var before := 0.0
+		for i in [8, 9, 10]:
+			before += game.players[i].pos.y * up / 3.0
+		game.strike(Vector2(-20, up * 6.0), 0.0, 0.0, 0.5)
+		for i in range(40):
+			game._step_players(1.0 / 60.0)
+		var after := 0.0
+		for i in [8, 9, 10]:
+			after += game.players[i].pos.y * up / 3.0
+		expect(after > before + 1.5, "forwards advance during a pass, half %d" % half_number)
+		game.owner = 7
+		game.last_touch_team = 0
+		game.players[7].pos = Vector2(14, up * 34.0)
+		for i in range(420):
+			game.players[7].pos = Vector2(14, up * 34.0)
+			game._attach_ball()
+			game._step_players(1.0 / 60.0)
+		var in_box := 0
+		for i in [5, 8, 9, 10]:
+			if game.players[i].pos.y * up > 34.0 and absf(game.players[i].pos.x) < 20.2:
+				in_box += 1
+		expect(in_box >= 2, "team-mates arrive in the box, half %d" % half_number)
+		game.ball_pos = Vector2(14, up * 34.0)
+		game._mark_offside(7, "playing")
+		expect(game._offside_candidates.is_empty(), "supporting forwards stay onside, half %d" % half_number)
 
 	# Automated user acts as a CPU during a complete match: smoke test movement,
 	# rule paths, possession transitions, restarts, goals and clock.

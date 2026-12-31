@@ -89,6 +89,7 @@ func _process(delta: float) -> void:
 		if goal_time <= 0.0:
 			world.end_goal()
 	elif not home and menu_mode == "":
+		match_data.drawing=drawing
 		match_data.tick(minf(delta,0.045))
 		_watch_speed(delta)
 	# Pausing also freezes a goal celebration.
