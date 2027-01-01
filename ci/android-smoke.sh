@@ -2,6 +2,7 @@
 # Boot a blank emulator, install the actual APK, launch offline, and verify
 # that the game remains foregrounded and has no script or process crash.
 set -Eeuo pipefail
+stage="setup"
 cd "$(dirname "$0")/.."
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 : "${sdk:?Set Android SDK path}"
@@ -72,6 +73,10 @@ emulator_pid=$!
 cleanup() {
   local status=$?
   trap - EXIT
+  # Shown on the public run page, where the full log needs a login.
+  if (( status != 0 )) && [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    echo "::error title=Android smoke test::Stopped after: $stage"
+  fi
   set +e
   echo "Collecting emulator diagnostics (exit status $status)"
   local state
@@ -134,11 +139,12 @@ adb_cmd shell settings put global animator_duration_scale 0
 # Suppress Android's first-use fullscreen confirmation on this disposable test AVD.
 adb_cmd shell settings put secure immersive_mode_confirmations confirmed
 # Hold the device upright first; the test rotates it later on.
-adb_cmd shell settings put system accelerometer_rotation 0
-adb_cmd shell settings put system user_rotation 0
+# Ask the window manager directly: a slow boot can silently drop the settings
+# and leave rotation following the (always upright) emulated sensor.
+adb_cmd shell cmd window user-rotation lock 0
 adb_cmd shell svc wifi disable
 adb_cmd shell svc data disable
-echo "Installing verified APK"
+stage="Installing verified APK"; echo "$stage"
 ADB_TIMEOUT=150 adb_cmd install -r build/Free-Football.apk
 adb_cmd logcat -c
 activity="$(adb_cmd shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tr -d '\r' | tail -1)"
@@ -150,7 +156,7 @@ sleep 12
 pid="$(adb_cmd shell pidof "$pkg" | tr -d '\r')"
 [[ -n "$pid" ]] || { echo "App exited after launch" >&2; exit 1; }
 
-echo "Waiting for the rendered game menu marker"
+stage="Waiting for the rendered game menu marker"; echo "$stage"
 for unused in $(seq 1 12); do
   adb_cmd logcat -d --pid "$pid" > build/android-game-log.txt
   if grep -q 'FF_MENU_READY' build/android-game-log.txt; then break; fi
@@ -167,7 +173,7 @@ take_screen() {
   dimensions="$(python3 -c 'import struct,sys; b=open(sys.argv[1],"rb").read(24); assert b[:8]==bytes([137,80,78,71,13,10,26,10]) and b[12:16]==b"IHDR"; w,h=struct.unpack(">II",b[16:24]); assert 100<=w<=10000 and 100<=h<=10000; print(w,h)' "$1" 2>/dev/null)" || return 1
   read -r width height <<< "$dimensions"
 }
-echo "Waiting for the portrait game menu"
+stage="Waiting for the portrait game menu"; echo "$stage"
 for unused in 1 2 3 4 5; do
   if take_screen build/android-menu.png && (( height > width )); then break; fi
   sleep 3
@@ -185,7 +191,7 @@ for unused in 1 2 3; do
 done
 grep 'FF_MATCH_STARTED' build/android-game-log.txt || { echo "Play button did not start the match" >&2; exit 1; }
 
-echo "Executing first in-game strike via touchscreen"
+stage="Executing first in-game strike via touchscreen"; echo "$stage"
 # Mark a forward pass/shot at kickoff; try a short follow-up tap if the first
 # gesture went through a transient UI boundary.
 adb_cmd shell input swipe "$((width/2))" "$((height*65/100))" "$((width*55/100))" "$((height*42/100))" 450
@@ -203,9 +209,9 @@ grep 'FF_STRIKE' build/android-game-log.txt || { echo "No in-game strike confirm
 # the first strike and capture actual Android compositor pixels.
 sleep 5
 take_screen build/android-match-portrait.png
-echo "Rotating the device to landscape during the match"
-adb_cmd shell settings put system user_rotation 1
+stage="Rotating the device to landscape during the match"; echo "$stage"
 for unused in 1 2 3 4 5; do
+  adb_cmd shell cmd window user-rotation lock 1
   sleep 4
   if take_screen build/android-match.png && (( width > height )); then break; fi
 done
@@ -216,6 +222,7 @@ if grep -Ei 'SCRIPT ERROR:|Parse Error:|FATAL EXCEPTION|Fatal signal|SceneShader
   echo "Fatal or rendering shader errors detected in app log" >&2
   exit 1
 fi
+stage="Checking the screenshots"
 python3 ci/check-screenshot.py build/android-match-portrait.png portrait | tee build/android-render-check.txt
 python3 ci/check-screenshot.py build/android-match.png landscape | tee -a build/android-render-check.txt
 adb_cmd shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | grep -F "$pkg"
